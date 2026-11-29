@@ -3303,6 +3303,208 @@ class TestDictRules(unittest.TestCase):
         )
 
 
+class TestListRules(unittest.TestCase):
+    def test_empty_list_call_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def empty_items() -> list[int]:
++    \"\"\"Return an empty list of items.\"\"\"
++    items = list()
++    return items
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LST101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_list_call_with_argument_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def copied(items: list[int]) -> list[int]:
++    \"\"\"Return a copy of the items.\"\"\"
++    return list(items)
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LST101" for f in findings))
+
+    def test_identity_comprehension_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def copied(items: list[int]) -> list[int]:
++    \"\"\"Return a copy of the items.\"\"\"
++    return [item for item in items]
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LST102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_transforming_comprehension_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def doubled(items: list[int]) -> list[int]:
++    \"\"\"Return every item doubled.\"\"\"
++    return [item * 2 for item in items]
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LST102" for f in findings))
+
+    def test_filtered_comprehension_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def positives(items: list[int]) -> list[int]:
++    \"\"\"Return only the positive items.\"\"\"
++    return [item for item in items if item > 0]
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LST102" for f in findings))
+
+    def test_rebuild_with_plus_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def with_extra(items: list[int], extra: int) -> list[int]:
++    \"\"\"Return the items with the extra value added.\"\"\"
++    items = items + [extra]
++    return items
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LST103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_append_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def with_extra(items: list[int], extra: int) -> list[int]:
++    \"\"\"Return the items with the extra value added.\"\"\"
++    items.append(extra)
++    return items
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LST103" for f in findings))
+
+    def test_sorted_first_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def smallest(items: list[int]) -> int:
++    \"\"\"Return the smallest item.\"\"\"
++    return sorted(items)[0]
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LST104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_sorted_last_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def largest(items: list[int]) -> int:
++    \"\"\"Return the largest item.\"\"\"
++    return sorted(items)[-1]
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LST104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_sorted_middle_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def second(items: list[int]) -> int:
++    \"\"\"Return the second-smallest item.\"\"\"
++    return sorted(items)[1]
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LST104" for f in findings))
+
+    def test_count_greater_than_zero_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def has_item(items: list[int], value: int) -> bool:
++    \"\"\"Return True when the value is in the items.\"\"\"
++    return items.count(value) > 0
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LST105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_count_equal_zero_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def missing_item(items: list[int], value: int) -> bool:
++    \"\"\"Return True when the value is not in the items.\"\"\"
++    return items.count(value) == 0
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LST105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_membership_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def has_item(items: list[int], value: int) -> bool:
++    \"\"\"Return True when the value is in the items.\"\"\"
++    return value in items
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LST105" for f in findings))
+
+    def test_clean_list_code_no_list_findings(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,8 @@
++def smallest(items: list[int]) -> int:
++    \"\"\"Return the smallest item.\"\"\"
++    return min(items)
++
++
++def copied(items: list[int]) -> list[int]:
++    \"\"\"Return a copy of the items.\"\"\"
++    return list(items)
+"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(
+            rules & {"LST101", "LST102", "LST103", "LST104", "LST105"}
+        )
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
