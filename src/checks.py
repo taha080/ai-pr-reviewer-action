@@ -2981,6 +2981,184 @@ def _check_dicts(
     return findings
 
 
+def _check_lists(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python list rules LST101\u2013LST105 (AST-based).
+
+    LST101 (info): ``list()`` with no arguments \u2014 the empty-list
+    literal ``[]`` is shorter and clearer. LST102 (warning): an
+    identity list comprehension, ``[x for x in items]`` \u2014 it
+    copies the iterable element for element without changing
+    anything, so ``list(items)`` says the same thing in one call.
+    LST103 (warning): ``items = items + [extra]`` \u2014 building a
+    new list just to add to it; ``items.append(extra)`` (or
+    ``items.extend([...])`` / ``items += [...]``) updates in place.
+    LST104 (warning): ``sorted(items)[0]`` or ``sorted(items)[-1]``
+    \u2014 sorting the whole list to read one end; ``min(items)`` /
+    ``max(items)`` find it in a single pass. LST105 (warning):
+    ``items.count(value) > 0`` (or the ``>= 1`` / ``== 0`` forms)
+    \u2014 counting every match just to ask whether one exists;
+    ``value in items`` (or ``value not in items``) stops at the
+    first match.
+    Best-effort limits: names and expression shapes only, since
+    types cannot be known from a diff fragment, so a same-shaped
+    pattern on another sequence type would be flagged too; LST102
+    only recognises a single-generator comprehension whose element
+    is exactly the loop variable, LST103 only the ``x = x + [...]``
+    form with a list literal on the right, LST104 only the constant
+    indexes ``0`` and ``-1`` on a bare ``sorted(...)`` call, and
+    LST105 only a ``.count(...)`` call compared against the
+    constants ``0`` or ``1``.
+    """
+    findings: list[Finding] = []
+
+    def _const_int(expr: ast.expr) -> int | None:
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
+            return expr.value
+        if (
+            isinstance(expr, ast.UnaryOp)
+            and isinstance(expr.op, ast.USub)
+            and isinstance(expr.operand, ast.Constant)
+            and isinstance(expr.operand.value, int)
+        ):
+            return -expr.operand.value
+        return None
+
+    for node in ast.walk(tree):
+        # LST101 \u2014 list() with no arguments.
+        if isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "list"
+                and not node.args
+                and not node.keywords
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "info",
+                        "LST101",
+                        "list() with no arguments \u2014 an empty list in longhand.",
+                        "Use the literal [] instead.",
+                    )
+                )
+
+        # LST102 \u2014 [x for x in items] identity comprehension.
+        if isinstance(node, ast.ListComp) and len(node.generators) == 1:
+            gen = node.generators[0]
+            if (
+                not gen.ifs
+                and not gen.is_async
+                and isinstance(gen.target, ast.Name)
+                and isinstance(node.elt, ast.Name)
+                and node.elt.id == gen.target.id
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "LST102",
+                        "Identity comprehension '[x for x in items]' copies the iterable unchanged.",
+                        "Use list(items) \u2014 same copy, one call.",
+                    )
+                )
+
+        # LST103 \u2014 items = items + [...]
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            value = node.value
+            if (
+                isinstance(target, ast.Name)
+                and isinstance(value, ast.BinOp)
+                and isinstance(value.op, ast.Add)
+                and isinstance(value.left, ast.Name)
+                and value.left.id == target.id
+                and isinstance(value.right, ast.List)
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "LST103",
+                        "Rebuilding the list with 'items = items + [...]' just to add to it.",
+                        "Use items.append(...) / items.extend([...]) / items += [...] \u2014 update in place instead.",
+                    )
+                )
+
+        # LST104 \u2014 sorted(items)[0] / sorted(items)[-1]
+        if isinstance(node, ast.Subscript):
+            call = node.value
+            if (
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "sorted"
+            ):
+                index = _const_int(node.slice)
+                if index == 0:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "LST104",
+                            "sorted(items)[0] sorts the whole list to read the smallest value.",
+                            "Use min(items) \u2014 one pass, no sort.",
+                        )
+                    )
+                elif index == -1:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "LST104",
+                            "sorted(items)[-1] sorts the whole list to read the largest value.",
+                            "Use max(items) \u2014 one pass, no sort.",
+                        )
+                    )
+
+        # LST105 \u2014 items.count(value) compared against 0 or 1.
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            left = node.left
+            if (
+                isinstance(left, ast.Call)
+                and isinstance(left.func, ast.Attribute)
+                and left.func.attr == "count"
+            ):
+                const = _const_int(node.comparators[0])
+                op = node.ops[0]
+                if (isinstance(op, ast.Gt) and const == 0) or (
+                    isinstance(op, ast.GtE) and const == 1
+                ):
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "LST105",
+                            "items.count(value) compared to ask whether the value exists \u2014 it scans the whole list.",
+                            "Use 'value in items' \u2014 it stops at the first match.",
+                        )
+                    )
+                elif isinstance(op, ast.Eq) and const == 0:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "LST105",
+                            "items.count(value) == 0 asks whether the value is missing by scanning the whole list.",
+                            "Use 'value not in items' \u2014 it stops at the first match.",
+                        )
+                    )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -3146,6 +3324,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_strings(tree, changed, _real))
     findings.extend(_check_returns(tree, changed, _real))
     findings.extend(_check_dicts(tree, changed, _real))
+    findings.extend(_check_lists(tree, changed, _real))
     return findings
 
 
