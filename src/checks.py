@@ -3159,6 +3159,190 @@ def _check_lists(
     return findings
 
 
+def _check_loops(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python loop rules LOP101–LOP105 (AST-based).
+
+    LOP101 (info): a ``for`` loop variable that is never used in
+    the loop body — the loop only counts or repeats, so ``_``
+    (or a name starting with ``_``) says that plainly. LOP102
+    (warning): ``while True:`` with no ``break``, ``return`` or
+    ``raise`` that can leave it — an infinite loop. LOP103
+    (warning): a loop ``else`` clause with no ``break`` in the
+    body — the ``else`` always runs, which misleads readers who
+    expect it to mean "no break happened". LOP104 (warning):
+    ``for i in range(...)`` where the body subscripts with ``i``
+    (``items[i]``) — ``enumerate`` gives the index and the value
+    together. LOP105 (warning): a loop whose body is only
+    ``pass`` — the loop does nothing at all.
+    Best-effort limits: names and expression shapes only, since
+    types cannot be known from a diff fragment; LOP101 only
+    recognises a single-name loop target and counts a name loaded
+    anywhere in the body (including nested functions) as used,
+    LOP102/LOP103 only count a ``break`` at the loop's own level
+    (a break inside a nested loop leaves the outer loop running)
+    and ignore exits inside nested function or class definitions,
+    LOP104 only recognises ``range(...)`` with one or two
+    arguments (a step argument has no ``enumerate`` equivalent),
+    and LOP105 ignores a leading string-literal statement before
+    the ``pass``.
+    """
+    findings: list[Finding] = []
+
+    def _own_exits(stmts: list[ast.stmt]) -> tuple[bool, bool]:
+        """Return (has_own_break, has_return_or_raise) for a loop body.
+
+        A break counts only at this loop's own level; return/raise
+        count even inside nested loops, but nothing inside a nested
+        function or class definition counts for either.
+        """
+        has_break = False
+        has_exit = False
+
+        def _visit(node: ast.AST, in_nested_loop: bool) -> None:
+            nonlocal has_break, has_exit
+            if isinstance(
+                node,
+                (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef),
+            ):
+                return
+            if isinstance(node, ast.Break) and not in_nested_loop:
+                has_break = True
+                return
+            if isinstance(node, (ast.Return, ast.Raise)):
+                has_exit = True
+                return
+            nested = in_nested_loop or isinstance(
+                node, (ast.For, ast.AsyncFor, ast.While)
+            )
+            for child in ast.iter_child_nodes(node):
+                _visit(child, nested)
+
+        for stmt in stmts:
+            _visit(stmt, False)
+        return has_break, has_exit
+
+    def _loaded_names(stmts: list[ast.stmt]) -> set[str]:
+        names: set[str] = set()
+        for stmt in stmts:
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+                    names.add(sub.id)
+        return names
+
+    def _is_pass_only(stmts: list[ast.stmt]) -> bool:
+        body = list(stmts)
+        if (
+            body
+            and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)
+        ):
+            body = body[1:]
+        return len(body) == 1 and isinstance(body[0], ast.Pass)
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            lineno = _real(getattr(node, "lineno", 0))
+            # LOP101 — loop variable never used.
+            if (
+                isinstance(node.target, ast.Name)
+                and not node.target.id.startswith("_")
+                and node.target.id not in _loaded_names(node.body + node.orelse)
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        lineno,
+                        "info",
+                        "LOP101",
+                        f"Loop variable '{node.target.id}' is never used in the loop body.",
+                        "Name it '_' (or start it with '_') to show the value is not needed.",
+                    )
+                )
+            # LOP104 — for i in range(...) with items[i] in the body.
+            if (
+                isinstance(node.target, ast.Name)
+                and isinstance(node.iter, ast.Call)
+                and isinstance(node.iter.func, ast.Name)
+                and node.iter.func.id == "range"
+                and 1 <= len(node.iter.args) <= 2
+                and not node.iter.keywords
+            ):
+                var = node.target.id
+                indexed = False
+                for stmt in node.body:
+                    for sub in ast.walk(stmt):
+                        if (
+                            isinstance(sub, ast.Subscript)
+                            and isinstance(sub.slice, ast.Name)
+                            and sub.slice.id == var
+                        ):
+                            indexed = True
+                            break
+                    if indexed:
+                        break
+                if indexed:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            lineno,
+                            "warning",
+                            "LOP104",
+                            f"'for {var} in range(...)' only to subscript with {var} — the index is doing all the work.",
+                            "Use enumerate(...) — it gives the index and the value together.",
+                        )
+                    )
+
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            lineno = _real(getattr(node, "lineno", 0))
+            # LOP105 — loop body is only pass.
+            if _is_pass_only(node.body):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        lineno,
+                        "warning",
+                        "LOP105",
+                        "Loop body is only 'pass' — the loop does nothing.",
+                        "Remove the loop, or put the intended work in the body.",
+                    )
+                )
+            # LOP103 — loop else with no break in the body.
+            if node.orelse:
+                has_break, _ = _own_exits(node.body)
+                if not has_break:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            lineno,
+                            "warning",
+                            "LOP103",
+                            "Loop 'else' with no 'break' in the body — the else always runs.",
+                            "Dedent the else block, or add the break it was written for.",
+                        )
+                    )
+
+        # LOP102 — while True with no way out.
+        if isinstance(node, ast.While):
+            if isinstance(node.test, ast.Constant) and node.test.value is True:
+                has_break, has_exit = _own_exits(node.body)
+                if not has_break and not has_exit:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "LOP102",
+                            "'while True:' with no break, return or raise — the loop never ends.",
+                            "Add the exit the loop was written for, or give it a real condition.",
+                        )
+                    )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -3325,6 +3509,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_returns(tree, changed, _real))
     findings.extend(_check_dicts(tree, changed, _real))
     findings.extend(_check_lists(tree, changed, _real))
+    findings.extend(_check_loops(tree, changed, _real))
     return findings
 
 
