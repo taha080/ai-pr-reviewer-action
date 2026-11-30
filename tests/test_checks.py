@@ -3505,6 +3505,253 @@ class TestListRules(unittest.TestCase):
         )
 
 
+class TestLoopRules(unittest.TestCase):
+    def test_unused_loop_variable_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,6 @@
++def count_items(items: list[int]) -> int:
++    \"\"\"Count the items.\"\"\"
++    total = 0
++    for item in items:
++        total += 1
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LOP101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 4)
+
+    def test_used_loop_variable_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,6 @@
++def total_items(items: list[int]) -> int:
++    \"\"\"Total the items.\"\"\"
++    total = 0
++    for item in items:
++        total += item
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LOP101" for f in findings))
+
+    def test_underscore_loop_variable_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,6 @@
++def count_items(items: list[int]) -> int:
++    \"\"\"Count the items.\"\"\"
++    total = 0
++    for _ in items:
++        total += 1
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LOP101" for f in findings))
+
+    def test_while_true_without_exit_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,5 @@
++def spin(total: int) -> int:
++    \"\"\"Spin forever.\"\"\"
++    while True:
++        total += 1
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LOP102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_while_true_with_break_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,8 @@
++def drain(items: list[int]) -> int:
++    \"\"\"Drain the items.\"\"\"
++    total = 0
++    while True:
++        if not items:
++            break
++        total += items.pop()
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LOP102" for f in findings))
+
+    def test_while_true_nested_break_still_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,8 @@
++def spin(items: list[int]) -> int:
++    \"\"\"Spin with a nested break only.\"\"\"
++    total = 0
++    while True:
++        for item in items:
++            total += item
++            break
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LOP102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 4)
+
+    def test_loop_else_without_break_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,8 @@
++def total_with_bonus(items: list[int]) -> int:
++    \"\"\"Total the items with a bonus.\"\"\"
++    total = 0
++    for item in items:
++        total += item
++    else:
++        total += 100
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LOP103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 4)
+
+    def test_loop_else_with_break_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,8 @@
++def find_item(items: list[int], wanted: int) -> bool:
++    \"\"\"Return True when the wanted item is present.\"\"\"
++    for item in items:
++        if item == wanted:
++            break
++    else:
++        return False
++    return True
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LOP103" for f in findings))
+
+    def test_range_indexing_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,6 @@
++def first_three_total(items: list[int]) -> int:
++    \"\"\"Total the first three items.\"\"\"
++    total = 0
++    for i in range(3):
++        total += items[i]
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LOP104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 4)
+
+    def test_range_with_step_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,6 @@
++def every_second_total(items: list[int]) -> int:
++    \"\"\"Total every second item.\"\"\"
++    total = 0
++    for i in range(0, len(items), 2):
++        total += items[i]
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LOP104" for f in findings))
+
+    def test_enumerate_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,6 @@
++def weighted_total(items: list[int]) -> int:
++    \"\"\"Total the items weighted by position.\"\"\"
++    total = 0
++    for index, item in enumerate(items):
++        total += index * item
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LOP104" for f in findings))
+
+    def test_pass_only_loop_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,5 @@
++def touch_items(items: list[int]) -> int:
++    \"\"\"Touch the items.\"\"\"
++    for _ in items:
++        pass
++    return len(items)
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "LOP105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_loop_with_real_body_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,6 @@
++def total_items(items: list[int]) -> int:
++    \"\"\"Total the items.\"\"\"
++    total = 0
++    for item in items:
++        total += item
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "LOP105" for f in findings))
+
+    def test_clean_loop_code_no_loop_findings(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,13 @@
++def weighted_total(items: list[int]) -> int:
++    \"\"\"Total the items weighted by position.\"\"\"
++    total = 0
++    for index, item in enumerate(items):
++        total += index * item
++    return total
++
++
++def drain(items: list[int]) -> int:
++    \"\"\"Drain the items.\"\"\"
++    total = 0
++    while items:
++        total += items.pop()
++    return total
+"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(
+            rules & {"LOP101", "LOP102", "LOP103", "LOP104", "LOP105"}
+        )
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
