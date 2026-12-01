@@ -3752,6 +3752,231 @@ class TestLoopRules(unittest.TestCase):
         )
 
 
+class TestSetRules(unittest.TestCase):
+    def test_empty_list_set_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def empty_tags() -> set[str]:
++    \"\"\"Return an empty tag set.\"\"\"
++    tags = set([])
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "SET101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_empty_tuple_set_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def empty_tags() -> set[str]:
++    \"\"\"Return an empty tag set.\"\"\"
++    tags = set(())
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "SET101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_bare_set_call_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def empty_tags() -> set[str]:
++    \"\"\"Return an empty tag set.\"\"\"
++    tags = set()
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "SET101" for f in findings))
+        self.assertFalse(any(f.rule == "SET102" for f in findings))
+
+    def test_set_from_list_literal_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def default_tags() -> set[str]:
++    \"\"\"Return the default tags.\"\"\"
++    tags = set(["new", "hot"])
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "SET102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_set_from_tuple_literal_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def default_tags() -> set[str]:
++    \"\"\"Return the default tags.\"\"\"
++    tags = set(("new", "hot"))
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "SET102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_set_from_variable_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def unique_tags(items: list[str]) -> set[str]:
++    \"\"\"Return the unique tags.\"\"\"
++    tags = set(items)
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "SET102" for f in findings))
+
+    def test_identity_set_comprehension_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def copy_tags(tags: set[str]) -> set[str]:
++    \"\"\"Copy the tags.\"\"\"
++    copied = {tag for tag in tags}
++    return copied
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "SET103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_transformed_set_comprehension_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def upper_tags(tags: set[str]) -> set[str]:
++    \"\"\"Return the tags in upper case.\"\"\"
++    upper = {tag.upper() for tag in tags}
++    return upper
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "SET103" for f in findings))
+
+    def test_set_rebuild_with_bitor_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def add_tag(tags: set[str], tag: str) -> set[str]:
++    \"\"\"Add one tag.\"\"\"
++    tags = tags | {tag}
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "SET104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_set_rebuild_with_union_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def merge_tags(tags: set[str], extra: set[str]) -> set[str]:
++    \"\"\"Merge the extra tags in.\"\"\"
++    tags = tags.union(extra)
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "SET104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_set_in_place_update_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,5 @@
++def add_tag(tags: set[str], tag: str) -> set[str]:
++    \"\"\"Add one tag.\"\"\"
++    tags.add(tag)
++    tags |= {"hot"}
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "SET104" for f in findings))
+
+    def test_guarded_remove_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,5 @@
++def drop_tag(tags: set[str], tag: str) -> set[str]:
++    \"\"\"Drop one tag.\"\"\"
++    if tag in tags:
++        tags.remove(tag)
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "SET105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_discard_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def drop_tag(tags: set[str], tag: str) -> set[str]:
++    \"\"\"Drop one tag.\"\"\"
++    tags.discard(tag)
++    return tags
+"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "SET105" for f in findings))
+
+    def test_clean_set_code_no_set_findings(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,13 @@
++def default_tags() -> set[str]:
++    \"\"\"Return the default tags.\"\"\"
++    tags = {"new", "hot"}
++    return tags
++
++
++def drop_tag(tags: set[str], tag: str) -> set[str]:
++    \"\"\"Drop one tag.\"\"\"
++    tags.discard(tag)
++    return tags
++
++
++def unique_tags(items: list[str]) -> set[str]:
++    \"\"\"Return the unique tags.\"\"\"
++    return set(items)
+"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(
+            rules & {"SET101", "SET102", "SET103", "SET104", "SET105"}
+        )
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
