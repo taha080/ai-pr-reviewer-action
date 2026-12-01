@@ -3343,6 +3343,166 @@ def _check_loops(
     return findings
 
 
+def _check_sets(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python set rules SET101–SET105 (AST-based).
+
+    SET101 (info): ``set([])`` or ``set(())`` — an empty set built
+    from an empty literal; plain ``set()`` says the same thing
+    (there is no empty-set literal, since ``{}`` is a dict).
+    SET102 (warning): ``set([...])`` or ``set((...))`` with a
+    non-empty list/tuple literal — the set literal ``{...}`` is
+    shorter and clearer. SET103 (warning): an identity set
+    comprehension, ``{x for x in items}`` — it copies the iterable
+    element for element without changing anything, so
+    ``set(items)`` says the same thing in one call. SET104
+    (warning): ``s = s | {x}`` or ``s = s.union(...)`` — building
+    a new set just to add to it; ``s.add(x)`` (or
+    ``s.update(...)`` / ``s |= ...``) updates in place. SET105
+    (warning): ``if x in s: s.remove(x)`` — guarding ``remove``
+    with a membership test; ``s.discard(x)`` removes the value if
+    present and does nothing otherwise, in one call.
+    Best-effort limits: names and expression shapes only, since
+    types cannot be known from a diff fragment, so a same-shaped
+    pattern on another type would be flagged too; SET101/SET102
+    only recognise a bare ``set(...)`` call with a single
+    list/tuple literal argument, SET103 only a single-generator
+    comprehension whose element is exactly the loop variable,
+    SET104 only the ``s = s | ...`` / ``s = s.union(...)`` forms
+    assigned back to the same name, and SET105 only a single
+    ``remove`` call as the whole ``if`` body, matched to the
+    membership test by unparsed expression text.
+    """
+    findings: list[Finding] = []
+
+    for node in ast.walk(tree):
+        # SET101 / SET102 — set(...) on a list/tuple literal.
+        if isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "set"
+                and len(node.args) == 1
+                and not node.keywords
+                and isinstance(node.args[0], (ast.List, ast.Tuple))
+            ):
+                if not node.args[0].elts:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "info",
+                            "SET101",
+                            "set([]) builds an empty set from an empty literal.",
+                            "Use set() — there is no empty-set literal ({} is a dict).",
+                        )
+                    )
+                else:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "SET102",
+                            "set([...]) wraps a literal in a set() call.",
+                            "Use the set literal {...} instead.",
+                        )
+                    )
+
+        # SET103 — {x for x in items} identity comprehension.
+        if isinstance(node, ast.SetComp) and len(node.generators) == 1:
+            gen = node.generators[0]
+            if (
+                not gen.ifs
+                and not gen.is_async
+                and isinstance(gen.target, ast.Name)
+                and isinstance(node.elt, ast.Name)
+                and node.elt.id == gen.target.id
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "SET103",
+                        "Identity comprehension '{x for x in items}' copies the iterable unchanged.",
+                        "Use set(items) — same copy, one call.",
+                    )
+                )
+
+        # SET104 — s = s | {...} / s = s.union(...)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            value = node.value
+            if isinstance(target, ast.Name):
+                rebuilt = False
+                if (
+                    isinstance(value, ast.BinOp)
+                    and isinstance(value.op, ast.BitOr)
+                    and isinstance(value.left, ast.Name)
+                    and value.left.id == target.id
+                ):
+                    rebuilt = True
+                elif (
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Attribute)
+                    and value.func.attr == "union"
+                    and isinstance(value.func.value, ast.Name)
+                    and value.func.value.id == target.id
+                ):
+                    rebuilt = True
+                if rebuilt:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "SET104",
+                            "Rebuilding the set with 's = s | {...}' / 's = s.union(...)' just to add to it.",
+                            "Use s.add(...) / s.update(...) / s |= ... — update in place instead.",
+                        )
+                    )
+
+        # SET105 — if x in s: s.remove(x)
+        if isinstance(node, ast.If) and not node.orelse and len(node.body) == 1:
+            test = node.test
+            stmt = node.body[0]
+            if (
+                isinstance(test, ast.Compare)
+                and len(test.ops) == 1
+                and len(test.comparators) == 1
+                and isinstance(test.ops[0], ast.In)
+                and isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Attribute)
+                and stmt.value.func.attr == "remove"
+                and len(stmt.value.args) == 1
+                and not stmt.value.keywords
+            ):
+                try:
+                    same_set = ast.unparse(stmt.value.func.value) == ast.unparse(
+                        test.comparators[0]
+                    )
+                    same_value = ast.unparse(stmt.value.args[0]) == ast.unparse(
+                        test.left
+                    )
+                except Exception:
+                    same_set = same_value = False
+                if same_set and same_value:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "SET105",
+                            "'if x in s: s.remove(x)' guards remove() with a membership test.",
+                            "Use s.discard(x) — it removes the value if present and does nothing otherwise.",
+                        )
+                    )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -3510,6 +3670,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_dicts(tree, changed, _real))
     findings.extend(_check_lists(tree, changed, _real))
     findings.extend(_check_loops(tree, changed, _real))
+    findings.extend(_check_sets(tree, changed, _real))
     return findings
 
 
