@@ -3503,6 +3503,177 @@ def _check_sets(
     return findings
 
 
+def _check_comparisons(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python comparison rules CMP101–CMP105 (AST-based).
+
+    CMP101 (warning): ``not (a == b)`` / ``not (a != b)`` — an
+    equality comparison wrapped in ``not``; the flipped operator
+    (``a != b`` / ``a == b``) says the same thing directly.
+    CMP102 (warning): ``a == b or a == c`` — the same operand
+    compared for equality again and again; one membership test,
+    ``a in (b, c)``, says it in one comparison. CMP103 (warning):
+    ``a != b and a != c`` — the mirror image; ``a not in (b, c)``
+    says it in one comparison. CMP104 (warning): ``a < b and
+    b < c`` — two comparisons sharing a middle value spell out a
+    chain by hand; the chained form ``a < b < c`` evaluates the
+    middle value once. CMP105 (warning): ``a == 1 and a == 2`` —
+    one value cannot equal two different constants at once, so
+    the whole condition can never be true.
+    Best-effort limits: names and expression shapes only, since
+    types cannot be known from a diff fragment, so a same-shaped
+    pattern on another type would be flagged too; comparisons
+    against the singletons ``None`` / ``True`` / ``False`` are
+    left to STY005 and never flagged here; CMP101 only
+    recognises a single ``==`` / ``!=`` comparison directly
+    under ``not``, CMP102/CMP103/CMP105 only a flat ``or`` /
+    ``and`` whose every value is a single-operator comparison
+    with the same left operand (matched by unparsed expression
+    text), CMP104 only exactly two comparisons in the same
+    direction sharing the middle expression, and CMP105 only
+    constant comparators that differ by value.
+    """
+    findings: list[Finding] = []
+
+    def _is_singleton(expr: ast.expr) -> bool:
+        return isinstance(expr, ast.Constant) and (
+            expr.value is None or expr.value is True or expr.value is False
+        )
+
+    def _same_text(left: ast.expr, right: ast.expr) -> bool:
+        try:
+            return ast.unparse(left) == ast.unparse(right)
+        except Exception:
+            return False
+
+    def _single_compare(node: ast.AST, op_types) -> ast.Compare | None:
+        if (
+            isinstance(node, ast.Compare)
+            and len(node.ops) == 1
+            and len(node.comparators) == 1
+            and isinstance(node.ops[0], op_types)
+        ):
+            return node
+        return None
+
+    for node in ast.walk(tree):
+        # CMP101 — not (a == b) / not (a != b)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            compare = _single_compare(node.operand, (ast.Eq, ast.NotEq))
+            if compare is not None and not (
+                _is_singleton(compare.left)
+                or _is_singleton(compare.comparators[0])
+            ):
+                if isinstance(compare.ops[0], ast.Eq):
+                    written, replacement = "not (a == b)", "a != b"
+                else:
+                    written, replacement = "not (a != b)", "a == b"
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "CMP101",
+                        f"'{written}' negates an equality comparison.",
+                        f"Use '{replacement}' — the flipped operator says it directly.",
+                    )
+                )
+
+        if not isinstance(node, ast.BoolOp):
+            continue
+
+        # CMP102 — a == b or a == c
+        # CMP103 — a != b and a != c
+        # CMP105 — a == 1 and a == 2 (never true)
+        if len(node.values) >= 2:
+            compares = [
+                _single_compare(value, (ast.Eq, ast.NotEq))
+                for value in node.values
+            ]
+            if all(compare is not None for compare in compares):
+                first = compares[0]
+                same_left = all(
+                    _same_text(compare.left, first.left)
+                    for compare in compares
+                )
+                no_singletons = not _is_singleton(first.left) and all(
+                    not _is_singleton(compare.comparators[0])
+                    for compare in compares
+                )
+                if same_left and no_singletons:
+                    ops = {type(compare.ops[0]) for compare in compares}
+                    if isinstance(node.op, ast.Or) and ops == {ast.Eq}:
+                        findings.append(
+                            Finding(
+                                changed.path,
+                                _real(getattr(node, "lineno", 0)),
+                                "warning",
+                                "CMP102",
+                                "'a == b or a == c' repeats the same operand in every comparison.",
+                                "Use 'a in (b, c)' — one membership test instead of repeated equality.",
+                            )
+                        )
+                    elif isinstance(node.op, ast.And) and ops == {ast.NotEq}:
+                        findings.append(
+                            Finding(
+                                changed.path,
+                                _real(getattr(node, "lineno", 0)),
+                                "warning",
+                                "CMP103",
+                                "'a != b and a != c' repeats the same operand in every comparison.",
+                                "Use 'a not in (b, c)' — one membership test instead of repeated inequality.",
+                            )
+                        )
+                    elif isinstance(node.op, ast.And) and ops == {ast.Eq}:
+                        constants = [
+                            compare.comparators[0].value
+                            for compare in compares
+                            if isinstance(compare.comparators[0], ast.Constant)
+                        ]
+                        if len(constants) == len(compares) and any(
+                            constants[0] != other for other in constants[1:]
+                        ):
+                            findings.append(
+                                Finding(
+                                    changed.path,
+                                    _real(getattr(node, "lineno", 0)),
+                                    "warning",
+                                    "CMP105",
+                                    "'a == 1 and a == 2' can never be true — one value cannot equal two different constants.",
+                                    "Check the logic: use 'or' if either value is acceptable, or compare against a single value.",
+                                )
+                            )
+
+        # CMP104 — a < b and b < c
+        if isinstance(node.op, ast.And) and len(node.values) == 2:
+            first = _single_compare(
+                node.values[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+            )
+            second = _single_compare(
+                node.values[1], (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+            )
+            if first is not None and second is not None:
+                first_less = isinstance(first.ops[0], (ast.Lt, ast.LtE))
+                second_less = isinstance(second.ops[0], (ast.Lt, ast.LtE))
+                if first_less == second_less and _same_text(
+                    first.comparators[0], second.left
+                ):
+                    symbol = "<" if first_less else ">"
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "CMP104",
+                            f"'a {symbol} b and b {symbol} c' spells out a chained comparison by hand.",
+                            f"Use the chained form 'a {symbol} b {symbol} c' — Python evaluates the middle value once.",
+                        )
+                    )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -3671,6 +3842,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_lists(tree, changed, _real))
     findings.extend(_check_loops(tree, changed, _real))
     findings.extend(_check_sets(tree, changed, _real))
+    findings.extend(_check_comparisons(tree, changed, _real))
     return findings
 
 
