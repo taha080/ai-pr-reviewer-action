@@ -3977,6 +3977,226 @@ class TestSetRules(unittest.TestCase):
         )
 
 
+class TestComparisonRules(unittest.TestCase):
+    def test_negated_equality_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_pending(status: str) -> bool:
++    \"\"\"Return True when the status is not done.\"\"\"
++    return not (status == "done")
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CMP101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_negated_inequality_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_done(status: str) -> bool:
++    \"\"\"Return True when the status is done.\"\"\"
++    return not (status != "done")
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CMP101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_negated_singleton_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_missing(value: int | None) -> bool:
++    \"\"\"Return True when the value is missing.\"\"\"
++    return not (value == None)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "CMP101" for f in findings))
+
+    def test_plain_equality_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_done(status: str) -> bool:
++    \"\"\"Return True when the status is done.\"\"\"
++    return status == "done"
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "CMP101" for f in findings))
+
+    def test_equality_or_chain_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_success(code: int) -> bool:
++    \"\"\"Return True for a success code.\"\"\"
++    return code == 200 or code == 201
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CMP102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_equality_or_three_flagged_once(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_success(code: int) -> bool:
++    \"\"\"Return True for a success code.\"\"\"
++    return code == 200 or code == 201 or code == 204
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CMP102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_equality_or_different_operand_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def either_success(first: int, second: int) -> bool:
++    \"\"\"Return True when either code is a success code.\"\"\"
++    return first == 200 or second == 201
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "CMP102" for f in findings))
+
+    def test_inequality_and_chain_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_not_success(code: int) -> bool:
++    \"\"\"Return True when the code is not a success code.\"\"\"
++    return code != 200 and code != 201
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CMP103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_inequality_or_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_not_success(code: int) -> bool:
++    \"\"\"Return True when the code is not a success code.\"\"\"
++    return code != 200 or code != 201
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "CMP103" for f in findings))
+        self.assertFalse(any(f.rule == "CMP102" for f in findings))
+
+    def test_chained_less_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def in_range(value: int, low: int, high: int) -> bool:
++    \"\"\"Return True when the value sits inside the range.\"\"\"
++    return low < value and value < high
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CMP104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_chained_greater_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def in_range(value: int, low: int, high: int) -> bool:
++    \"\"\"Return True when the value sits inside the range.\"\"\"
++    return high > value and value > low
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CMP104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_unrelated_and_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def both_ordered(first: int, second: int, third: int, fourth: int) -> bool:
++    \"\"\"Return True when both pairs are ordered.\"\"\"
++    return first < second and third < fourth
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "CMP104" for f in findings))
+
+    def test_impossible_double_equality_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_both(code: int) -> bool:
++    \"\"\"Return True when the code is two codes at once.\"\"\"
++    return code == 200 and code == 404
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CMP105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_same_constant_twice_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_success(code: int) -> bool:
++    \"\"\"Return True for a success code.\"\"\"
++    return code == 200 and code == 200
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "CMP105" for f in findings))
+
+    def test_clean_comparison_code_no_comparison_findings(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,16 @@
++def is_success(code: int) -> bool:
++    \"\"\"Return True for a success code.\"\"\"
++    return code in (200, 201)
++
++
++def in_range(value: int, low: int, high: int) -> bool:
++    \"\"\"Return True when the value sits inside the range.\"\"\"
++    return low < value < high
++
++
++def is_done(status: str) -> bool:
++    \"\"\"Return True when the status is done.\"\"\"
++    return status == "done"
++"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(
+            rules & {"CMP101", "CMP102", "CMP103", "CMP104", "CMP105"}
+        )
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
