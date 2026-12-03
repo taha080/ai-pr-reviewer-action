@@ -4197,6 +4197,225 @@ class TestComparisonRules(unittest.TestCase):
         )
 
 
+class TestConditionalRules(unittest.TestCase):
+    def test_same_value_ternary_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def pick(value: int, ready: bool) -> int:
++    \"\"\"Return the value either way.\"\"\"
++    return value if ready else value
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CND101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_different_value_ternary_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def pick(value: int, fallback: int, ready: bool) -> int:
++    \"\"\"Return the value when ready, else the fallback.\"\"\"
++    return value if ready else fallback
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "CND101" for f in findings))
+
+    def test_return_true_false_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,7 @@
++def is_ready(ready: bool) -> bool:
++    \"\"\"Return True when ready.\"\"\"
++    if ready:
++        return True
++    else:
++        return False
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CND102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_return_false_true_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,7 @@
++def is_waiting(ready: bool) -> bool:
++    \"\"\"Return True while waiting.\"\"\"
++    if ready:
++        return False
++    else:
++        return True
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CND102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_return_values_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,7 @@
++def label(ready: bool) -> str:
++    \"\"\"Return the label for the state.\"\"\"
++    if ready:
++        return "yes"
++    else:
++        return "no"
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "CND102" for f in findings))
+
+    def test_assign_true_false_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,8 @@
++def is_ready(ready: bool) -> bool:
++    \"\"\"Return True when ready.\"\"\"
++    if ready:
++        flag = True
++    else:
++        flag = False
++    return flag
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CND103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_assign_different_names_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,8 @@
++def pair(ready: bool) -> tuple[bool, bool]:
++    \"\"\"Return the pair of flags for the state.\"\"\"
++    if ready:
++        first = True
++    else:
++        second = False
++    return first, second
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "CND103" for f in findings))
+
+    def test_empty_else_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,9 @@
++def label(ready: bool) -> str:
++    \"\"\"Return the label for the state.\"\"\"
++    result = "no"
++    if ready:
++        result = "yes"
++    else:
++        pass
++    return result
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CND104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 4)
+
+    def test_empty_if_branch_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,9 @@
++def label(ready: bool) -> str:
++    \"\"\"Return the label for the state.\"\"\"
++    result = "no"
++    if ready:
++        pass
++    else:
++        result = "yes"
++    return result
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "CND105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 4)
+
+    def test_elif_chain_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,11 @@
++def label(state: str) -> str:
++    \"\"\"Return the label for the state.\"\"\"
++    result = "unknown"
++    if state == "ready":
++        result = "yes"
++    elif state == "waiting":
++        result = "later"
++    else:
++        pass
++    return result
++"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(rules & {"CND102", "CND103", "CND104", "CND105"})
+
+    def test_plain_if_else_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,8 @@
++def label(ready: bool) -> str:
++    \"\"\"Return the label for the state.\"\"\"
++    if ready:
++        result = "yes"
++    else:
++        result = "no"
++    return result
++"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(rules & {"CND102", "CND103", "CND104", "CND105"})
+
+    def test_clean_conditional_code_no_conditional_findings(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,16 @@
++def pick(value: int, fallback: int, ready: bool) -> int:
++    \"\"\"Return the value when ready, else the fallback.\"\"\"
++    return value if ready else fallback
++
++
++def label(ready: bool) -> str:
++    \"\"\"Return the label for the state.\"\"\"
++    if ready:
++        return "yes"
++    return "no"
++
++
++def is_ready(ready: bool) -> bool:
++    \"\"\"Return True when ready.\"\"\"
++    return ready
++"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(
+            rules & {"CND101", "CND102", "CND103", "CND104", "CND105"}
+        )
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
