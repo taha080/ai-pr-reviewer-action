@@ -3674,6 +3674,161 @@ def _check_comparisons(
     return findings
 
 
+def _check_conditionals(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python conditional rules CND101–CND105 (AST-based).
+
+    CND101 (warning): ``x if cond else x`` — both branches of the
+    conditional expression produce the same value, so the test
+    decides nothing; the value on its own says it. CND102
+    (warning): ``if cond: return True`` with ``else: return
+    False`` (or the mirror image) — the branches only restate the
+    test; return the test itself (or its negation). CND103
+    (warning): the same restatement written as an assignment,
+    ``if cond: flag = True`` with ``else: flag = False`` — assign
+    the test itself. CND104 (warning): an ``else`` branch whose
+    body is only ``pass`` — the branch does nothing, so the whole
+    ``else`` can go. CND105 (warning): an ``if`` branch whose body
+    is only ``pass`` with a real ``else`` — invert the test and
+    keep only the real branch.
+    Best-effort limits: names and expression shapes only, since
+    types cannot be known from a diff fragment; CND101 matches
+    the two branches by unparsed expression text, CND102/CND103
+    only recognise a single statement per branch (one ``return``
+    of a ``True`` / ``False`` constant, or one assignment of a
+    ``True`` / ``False`` constant to a single plain name),
+    CND104/CND105 only a branch body that is exactly one
+    ``pass``, and an ``elif`` chain (an ``if`` nested in the
+    ``else``) is never flagged by CND102–CND105, since its
+    ``else`` is not a plain else.
+    """
+    findings: list[Finding] = []
+
+    def _same_text(left: ast.expr, right: ast.expr) -> bool:
+        try:
+            return ast.unparse(left) == ast.unparse(right)
+        except Exception:
+            return False
+
+    def _bool_constant(expr: ast.expr | None) -> bool | None:
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, bool):
+            return expr.value
+        return None
+
+    def _is_pass_only(body: list[ast.stmt]) -> bool:
+        return len(body) == 1 and isinstance(body[0], ast.Pass)
+
+    def _is_elif(node: ast.If) -> bool:
+        return len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If)
+
+    # The `if` nodes that are themselves an `elif` link of a chain.
+    elif_links = {
+        id(node.orelse[0])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and _is_elif(node)
+    }
+
+    for node in ast.walk(tree):
+        # CND101 — x if cond else x
+        if isinstance(node, ast.IfExp) and _same_text(node.body, node.orelse):
+            findings.append(
+                Finding(
+                    changed.path,
+                    _real(getattr(node, "lineno", 0)),
+                    "warning",
+                    "CND101",
+                    "'x if cond else x' returns the same value on both branches — the test decides nothing.",
+                    "Use the value on its own, or make the two branches differ.",
+                )
+            )
+
+        if not isinstance(node, ast.If):
+            continue
+        if _is_elif(node) or id(node) in elif_links:
+            continue
+
+        # CND102 — if cond: return True / else: return False
+        # CND103 — if cond: flag = True / else: flag = False
+        if len(node.body) == 1 and len(node.orelse) == 1:
+            first, second = node.body[0], node.orelse[0]
+            if isinstance(first, ast.Return) and isinstance(second, ast.Return):
+                first_value = _bool_constant(first.value)
+                second_value = _bool_constant(second.value)
+                if (
+                    first_value is not None
+                    and second_value is not None
+                    and first_value is not second_value
+                ):
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "CND102",
+                            "'if cond: return True' with 'else: return False' only restates the test.",
+                            "Return the test itself: 'return cond' (or 'return not cond' when the branches are swapped).",
+                        )
+                    )
+            elif isinstance(first, ast.Assign) and isinstance(second, ast.Assign):
+                if (
+                    len(first.targets) == 1
+                    and len(second.targets) == 1
+                    and isinstance(first.targets[0], ast.Name)
+                    and isinstance(second.targets[0], ast.Name)
+                    and first.targets[0].id == second.targets[0].id
+                ):
+                    first_value = _bool_constant(first.value)
+                    second_value = _bool_constant(second.value)
+                    if (
+                        first_value is not None
+                        and second_value is not None
+                        and first_value is not second_value
+                    ):
+                        findings.append(
+                            Finding(
+                                changed.path,
+                                _real(getattr(node, "lineno", 0)),
+                                "warning",
+                                "CND103",
+                                "'if cond: flag = True' with 'else: flag = False' only restates the test.",
+                                "Assign the test itself: 'flag = cond' (or 'flag = not cond' when the branches are swapped).",
+                            )
+                        )
+
+        # CND104 — else: pass
+        if node.orelse and _is_pass_only(node.orelse):
+            findings.append(
+                Finding(
+                    changed.path,
+                    _real(getattr(node, "lineno", 0)),
+                    "warning",
+                    "CND104",
+                    "The 'else' branch is only 'pass' — it does nothing.",
+                    "Remove the 'else' branch.",
+                )
+            )
+
+        # CND105 — if cond: pass / else: <real work>
+        if (
+            _is_pass_only(node.body)
+            and node.orelse
+            and not _is_pass_only(node.orelse)
+        ):
+            findings.append(
+                Finding(
+                    changed.path,
+                    _real(getattr(node, "lineno", 0)),
+                    "warning",
+                    "CND105",
+                    "The 'if' branch is only 'pass' — all the work sits in the 'else'.",
+                    "Invert the test ('if not cond:') and keep only the real branch.",
+                )
+            )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -3843,6 +3998,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_loops(tree, changed, _real))
     findings.extend(_check_sets(tree, changed, _real))
     findings.extend(_check_comparisons(tree, changed, _real))
+    findings.extend(_check_conditionals(tree, changed, _real))
     return findings
 
 
