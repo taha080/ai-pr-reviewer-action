@@ -4416,6 +4416,219 @@ class TestConditionalRules(unittest.TestCase):
         )
 
 
+class TestNumberRules(unittest.TestCase):
+    def test_add_zero_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def add_zero(value: int) -> int:
++    \"\"\"Return the value plus nothing.\"\"\"
++    return value + 0
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "NUM101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_zero_plus_value_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def add_zero(value: int) -> int:
++    \"\"\"Return nothing plus the value.\"\"\"
++    return 0 + value
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "NUM101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_multiply_one_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def scale(value: int) -> int:
++    \"\"\"Return the value scaled by one.\"\"\"
++    return value * 1
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "NUM101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_divide_one_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def halve(value: float) -> float:
++    \"\"\"Return the value divided by one.\"\"\"
++    return value / 1
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "NUM101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_real_arithmetic_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def bump(value: int) -> int:
++    \"\"\"Return the value bumped and scaled.\"\"\"
++    return (value + 2) * 3
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "NUM101" for f in findings))
+
+    def test_constant_folding_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def one() -> int:
++    \"\"\"Return one.\"\"\"
++    return 1 + 0
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "NUM101" for f in findings))
+
+    def test_multiply_zero_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def scale_to_zero(value: int) -> int:
++    \"\"\"Return the value scaled away.\"\"\"
++    return value * 0
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "NUM102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_unary_plus_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def plus_value(value: int) -> int:
++    \"\"\"Return the value with a unary plus.\"\"\"
++    return +value
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "NUM103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_unary_minus_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def negate(value: int) -> int:
++    \"\"\"Return the negated value.\"\"\"
++    return -value
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "NUM103" for f in findings))
+
+    def test_abs_gte_zero_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def never_negative(value: int) -> bool:
++    \"\"\"Return True when the absolute value is not negative.\"\"\"
++    return abs(value) >= 0
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "NUM104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_abs_lt_zero_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_negative_abs(value: int) -> bool:
++    \"\"\"Return True when the absolute value is negative.\"\"\"
++    return abs(value) < 0
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "NUM104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_abs_gt_zero_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_nonzero(value: int) -> bool:
++    \"\"\"Return True when the value is not zero.\"\"\"
++    return abs(value) > 0
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "NUM104" for f in findings))
+
+    def test_float_equality_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_tenth(value: float) -> bool:
++    \"\"\"Return True when the value is exactly one tenth.\"\"\"
++    return value == 0.1
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "NUM105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_int_equality_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_one(value: int) -> bool:
++    \"\"\"Return True when the value is one.\"\"\"
++    return value == 1
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "NUM105" for f in findings))
+
+    def test_clean_code_no_number_findings(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,9 @@
++def add(a: int, b: int) -> int:
++    \"\"\"Add two numbers.\"\"\"
++    return a + b
++
++
++def is_positive(value: int) -> bool:
++    \"\"\"Return True when the value is positive.\"\"\"
++    return value > 0
++"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(
+            rules & {"NUM101", "NUM102", "NUM103", "NUM104", "NUM105"}
+        )
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
