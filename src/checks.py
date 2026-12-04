@@ -3829,6 +3829,166 @@ def _check_conditionals(
     return findings
 
 
+def _check_numbers(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python number rules NUM101–NUM105 (AST-based).
+
+    NUM101 (warning): identity arithmetic — ``x + 0``, ``x - 0``,
+    ``x * 1``, ``x / 1``, ``x // 1`` and ``x ** 1`` (and the
+    mirrored ``0 + x`` / ``1 * x``) return the value unchanged, so
+    the operation decides nothing; the value on its own says it.
+    NUM102 (warning): ``x * 0`` (or ``0 * x``) — multiplying by
+    zero always gives zero (an empty sequence for sequences), so
+    the other operand never matters. NUM103 (warning): unary
+    ``+x`` — the unary plus leaves a number unchanged; drop it.
+    NUM104 (warning): ``abs(x) >= 0`` is always true and
+    ``abs(x) < 0`` is always false (and the mirrored
+    ``0 <= abs(x)`` / ``0 > abs(x)``) — an absolute value is
+    never negative, so the test decides nothing. NUM105
+    (warning): ``x == 0.1`` / ``x != 1.5`` — comparing against a
+    float literal with ``==`` / ``!=`` is a precision trap, since
+    most decimal fractions have no exact binary form; compare
+    with ``math.isclose()`` instead.
+    Best-effort limits: names and expression shapes only, since
+    types cannot be known from a diff fragment; NUM101/NUM102
+    only recognise a bare numeric constant (``0`` / ``1``,
+    including ``0.0`` / ``1.0``) on one side of the operation
+    with a non-constant value on the other, so constant folding
+    such as ``1 + 0`` is left alone; NUM103 only flags a unary
+    plus on a non-constant operand; NUM104 only recognises the
+    bare ``abs(...)`` name against the constant ``0`` in a
+    single comparison; NUM105 only recognises a single
+    ``==`` / ``!=`` comparison with a float literal on one side.
+    """
+    findings: list[Finding] = []
+
+    def _number_constant(expr: ast.expr) -> float | None:
+        if (
+            isinstance(expr, ast.Constant)
+            and isinstance(expr.value, (int, float))
+            and not isinstance(expr.value, bool)
+        ):
+            return float(expr.value)
+        return None
+
+    def _is_float_literal(expr: ast.expr) -> bool:
+        return isinstance(expr, ast.Constant) and isinstance(expr.value, float)
+
+    def _is_abs_call(expr: ast.expr) -> bool:
+        return (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Name)
+            and expr.func.id == "abs"
+            and len(expr.args) == 1
+            and not expr.keywords
+        )
+
+    for node in ast.walk(tree):
+        # NUM101 / NUM102 — identity arithmetic and multiply-by-zero
+        if isinstance(node, ast.BinOp):
+            left_const = _number_constant(node.left)
+            right_const = _number_constant(node.right)
+            # Constant folding (both sides constant) is left alone.
+            if left_const is None or right_const is None:
+                identity = False
+                zero = False
+                if isinstance(node.op, ast.Add):
+                    identity = left_const == 0 or right_const == 0
+                elif isinstance(node.op, ast.Sub):
+                    identity = right_const == 0
+                elif isinstance(node.op, ast.Mult):
+                    identity = left_const == 1 or right_const == 1
+                    zero = left_const == 0 or right_const == 0
+                elif isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Pow)):
+                    identity = right_const == 1
+                if identity:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "NUM101",
+                            "Identity arithmetic ('x + 0', 'x * 1') returns the value unchanged.",
+                            "Use the value on its own.",
+                        )
+                    )
+                elif zero:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "NUM102",
+                            "'x * 0' is always zero — the other operand never matters.",
+                            "Use 0 (or an empty sequence) directly, or fix the multiplier.",
+                        )
+                    )
+
+        # NUM103 — unary +x
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd):
+            if not isinstance(node.operand, ast.Constant):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "NUM103",
+                        "Unary '+' leaves a number unchanged.",
+                        "Drop the '+' sign.",
+                    )
+                )
+
+        if (
+            isinstance(node, ast.Compare)
+            and len(node.ops) == 1
+            and len(node.comparators) == 1
+        ):
+            left, right = node.left, node.comparators[0]
+            op = node.ops[0]
+
+            # NUM104 — abs(x) >= 0 / abs(x) < 0 (and mirrored forms)
+            always: bool | None = None
+            if _is_abs_call(left) and _number_constant(right) == 0:
+                if isinstance(op, ast.GtE):
+                    always = True
+                elif isinstance(op, ast.Lt):
+                    always = False
+            elif _is_abs_call(right) and _number_constant(left) == 0:
+                if isinstance(op, ast.LtE):
+                    always = True
+                elif isinstance(op, ast.Gt):
+                    always = False
+            if always is not None:
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "NUM104",
+                        f"This comparison with abs() is always {'true' if always else 'false'} — an absolute value is never negative.",
+                        "Remove the test, or compare against the value you actually mean.",
+                    )
+                )
+
+            # NUM105 — x == 0.1 / x != 1.5
+            if isinstance(op, (ast.Eq, ast.NotEq)) and (
+                _is_float_literal(left) or _is_float_literal(right)
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "NUM105",
+                        "Comparing against a float literal with '==' / '!=' is a precision trap.",
+                        "Compare with math.isclose() instead.",
+                    )
+                )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -3999,6 +4159,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_sets(tree, changed, _real))
     findings.extend(_check_comparisons(tree, changed, _real))
     findings.extend(_check_conditionals(tree, changed, _real))
+    findings.extend(_check_numbers(tree, changed, _real))
     return findings
 
 
