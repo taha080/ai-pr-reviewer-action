@@ -4629,6 +4629,211 @@ class TestNumberRules(unittest.TestCase):
         )
 
 
+class TestBooleanRules(unittest.TestCase):
+    def test_is_true_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_ready(value: bool) -> bool:
++    \"\"\"Return True when the value is exactly True.\"\"\"
++    return value is True
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "BOL101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_is_false_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_off(value: bool) -> bool:
++    \"\"\"Return True when the value is exactly False.\"\"\"
++    return value is False
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "BOL101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_is_not_true_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_not_ready(value: bool) -> bool:
++    \"\"\"Return True when the value is not exactly True.\"\"\"
++    return value is not True
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "BOL101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_is_none_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def is_missing(value: object) -> bool:
++    \"\"\"Return True when the value is None.\"\"\"
++    return value is None
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "BOL101" for f in findings))
+
+    def test_bool_call_in_if_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,6 @@
++def label(value: bool) -> str:
++    \"\"\"Return a label for the value.\"\"\"
++    if bool(value):
++        return "yes"
++    return "no"
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "BOL102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_bool_call_in_return_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def as_bool(value: object) -> bool:
++    \"\"\"Return the value as a real boolean.\"\"\"
++    return bool(value)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "BOL102" for f in findings))
+
+    def test_double_negation_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def truthy(value: object) -> bool:
++    \"\"\"Return the value double-negated.\"\"\"
++    return not not value
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "BOL103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_single_negation_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def falsy(value: object) -> bool:
++    \"\"\"Return the negated value.\"\"\"
++    return not value
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "BOL103" for f in findings))
+
+    def test_and_true_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def both(value: bool) -> bool:
++    \"\"\"Return the value anded with True.\"\"\"
++    return value and True
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "BOL104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_or_false_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def either(value: bool) -> bool:
++    \"\"\"Return the value ored with False.\"\"\"
++    return value or False
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "BOL104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_or_true_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def always(value: bool) -> bool:
++    \"\"\"Return the value ored with True.\"\"\"
++    return value or True
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "BOL105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_and_false_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def never(value: bool) -> bool:
++    \"\"\"Return the value anded with False.\"\"\"
++    return value and False
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "BOL105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_real_and_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def both(first: bool, second: bool) -> bool:
++    \"\"\"Return True when both values are true.\"\"\"
++    return first and second
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(
+            any(f.rule in {"BOL104", "BOL105"} for f in findings)
+        )
+
+    def test_clean_code_no_boolean_findings(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,9 @@
++def both(first: bool, second: bool) -> bool:
++    \"\"\"Return True when both values are true.\"\"\"
++    return first and second
++
++
++def negated(value: bool) -> bool:
++    \"\"\"Return the negated value.\"\"\"
++    return not value
++"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(
+            rules & {"BOL101", "BOL102", "BOL103", "BOL104", "BOL105"}
+        )
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
