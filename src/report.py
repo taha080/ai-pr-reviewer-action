@@ -57,8 +57,12 @@ def verdict(findings: list[Finding]) -> str:
 
 
 def render_report(findings: list[Finding], repo: str, pr_number: int,
-                  marker: str = MARKER) -> str:
-    """Render the full Markdown comment body for a PR review."""
+                  marker: str = MARKER, limit: int | None = None) -> str:
+    """Render the full Markdown comment body for a PR review.
+
+    The verdict and counts always cover every finding; ``limit`` only caps
+    how many findings are listed in the body.
+    """
     lines = [marker, f"## 🤖 AI PR Review — #{pr_number}", "", verdict(findings), ""]
     if not findings:
         lines.append("Static checks found no security issues, bug patterns, "
@@ -77,8 +81,9 @@ def render_report(findings: list[Finding], repo: str, pr_number: int,
         lines.append(f"| {_SEVERITY_LABEL[sev]} | {counts[sev]} |")
     lines.append("")
 
+    shown = findings if limit is None else findings[:limit]
     for severity in ("error", "warning", "info"):
-        group = [f for f in findings if f.severity == severity]
+        group = [f for f in shown if f.severity == severity]
         if not group:
             continue
         lines.append(f"### {_SEVERITY_LABEL[severity]}")
@@ -92,6 +97,9 @@ def render_report(findings: list[Finding], repo: str, pr_number: int,
                 lines.append(f"  - _Fix: {finding.suggestion}_")
         lines.append("")
 
+    if len(shown) < len(findings):
+        lines.append(f"_Showing first {len(shown)} of {len(findings)} findings._")
+        lines.append("")
     lines.append("---")
     lines.append("_Reviewed by [ai-pr-reviewer-action]"
                  f"(https://github.com/{repo}) — static analysis only; "
