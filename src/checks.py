@@ -3989,6 +3989,190 @@ def _check_numbers(
     return findings
 
 
+def _check_booleans(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python boolean rules BOL101–BOL105 (AST-based).
+
+    BOL101 (warning): ``x is True`` / ``x is False`` (and the
+    ``is not`` forms) — an identity comparison against ``True`` /
+    ``False`` only matches the exact singleton, while truthiness
+    is almost always what is meant; use the value directly in
+    the test. BOL102 (warning): ``bool(x)`` used directly as a
+    test (the test of an ``if`` / ``while`` / conditional
+    expression, or directly under ``not``) — the test already
+    uses truthiness, so the ``bool()`` call adds nothing.
+    BOL103 (warning): ``not not x`` — a double negation; use
+    ``bool(x)`` when a real boolean is needed, or the value
+    itself in a test. BOL104 (warning): ``x and True`` /
+    ``x or False`` (either side) — the constant is the identity
+    for the operator, so it never changes the outcome. BOL105
+    (warning): ``x or True`` / ``x and False`` (either side) —
+    the constant absorbs the expression, so it is always truthy
+    (``or True``) or always falsy (``and False``) and the other
+    operand never matters.
+    Best-effort limits: names and expression shapes only, since
+    types cannot be known from a diff fragment; BOL101 only
+    recognises a single ``is`` / ``is not`` comparison with the
+    ``True`` / ``False`` constant on one side and a non-constant
+    value on the other (``==`` / ``!=`` against singletons is
+    STY005's job, and constant folding such as ``True is True``
+    is left alone); BOL102 only recognises the bare ``bool(...)``
+    name with exactly one argument in a test position; BOL104 /
+    BOL105 only recognise a two-operand ``and`` / ``or`` with a
+    ``True`` / ``False`` constant on one side and a non-constant
+    value on the other.
+    """
+    findings: list[Finding] = []
+
+    def _bool_constant(expr: ast.expr) -> bool | None:
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, bool):
+            return expr.value
+        return None
+
+    def _is_bool_call(expr: ast.expr) -> bool:
+        return (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Name)
+            and expr.func.id == "bool"
+            and len(expr.args) == 1
+            and not expr.keywords
+        )
+
+    for node in ast.walk(tree):
+        # BOL101 — x is True / x is False (and is not forms)
+        if (
+            isinstance(node, ast.Compare)
+            and len(node.ops) == 1
+            and len(node.comparators) == 1
+            and isinstance(node.ops[0], (ast.Is, ast.IsNot))
+        ):
+            left, right = node.left, node.comparators[0]
+            const = _bool_constant(left)
+            other = right
+            if const is None:
+                const = _bool_constant(right)
+                other = left
+            if const is not None and not isinstance(other, ast.Constant):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "BOL101",
+                        f"'is {const}' only matches the exact {const} singleton — truthiness is usually what is meant.",
+                        "Use the value directly in the test (or 'not value' for the negative form).",
+                    )
+                )
+
+        # BOL102 — bool(x) used directly as a test
+        test: ast.expr | None = None
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)):
+            test = node.test
+        if test is not None and _is_bool_call(test):
+            findings.append(
+                Finding(
+                    changed.path,
+                    _real(getattr(node, "lineno", 0)),
+                    "warning",
+                    "BOL102",
+                    "'bool(...)' as a test adds nothing — the test already uses truthiness.",
+                    "Drop the bool() call and test the value directly.",
+                )
+            )
+        if (
+            isinstance(node, ast.UnaryOp)
+            and isinstance(node.op, ast.Not)
+            and _is_bool_call(node.operand)
+        ):
+            findings.append(
+                Finding(
+                    changed.path,
+                    _real(getattr(node, "lineno", 0)),
+                    "warning",
+                    "BOL102",
+                    "'not bool(...)' adds nothing — 'not' already uses truthiness.",
+                    "Drop the bool() call: 'not value'.",
+                )
+            )
+
+        # BOL103 — not not x
+        if (
+            isinstance(node, ast.UnaryOp)
+            and isinstance(node.op, ast.Not)
+            and isinstance(node.operand, ast.UnaryOp)
+            and isinstance(node.operand.op, ast.Not)
+        ):
+            findings.append(
+                Finding(
+                    changed.path,
+                    _real(getattr(node, "lineno", 0)),
+                    "warning",
+                    "BOL103",
+                    "'not not' is a double negation.",
+                    "Use bool(value) when a real boolean is needed, or the value itself in a test.",
+                )
+            )
+
+        # BOL104 / BOL105 — and / or with a True / False constant
+        if isinstance(node, ast.BoolOp) and len(node.values) == 2:
+            first, second = node.values
+            const = _bool_constant(first)
+            other = second
+            if const is None:
+                const = _bool_constant(second)
+                other = first
+            if const is not None and not isinstance(other, ast.Constant):
+                if isinstance(node.op, ast.And):
+                    if const is True:
+                        findings.append(
+                            Finding(
+                                changed.path,
+                                _real(getattr(node, "lineno", 0)),
+                                "warning",
+                                "BOL104",
+                                "'x and True' — the True never changes the outcome.",
+                                "Use the value on its own.",
+                            )
+                        )
+                    else:
+                        findings.append(
+                            Finding(
+                                changed.path,
+                                _real(getattr(node, "lineno", 0)),
+                                "warning",
+                                "BOL105",
+                                "'x and False' is always falsy — the other operand never matters.",
+                                "Use False directly, or fix the operand.",
+                            )
+                        )
+                elif isinstance(node.op, ast.Or):
+                    if const is False:
+                        findings.append(
+                            Finding(
+                                changed.path,
+                                _real(getattr(node, "lineno", 0)),
+                                "warning",
+                                "BOL104",
+                                "'x or False' — the False never changes the outcome.",
+                                "Use the value on its own.",
+                            )
+                        )
+                    else:
+                        findings.append(
+                            Finding(
+                                changed.path,
+                                _real(getattr(node, "lineno", 0)),
+                                "warning",
+                                "BOL105",
+                                "'x or True' is always truthy — the other operand never matters.",
+                                "Use True directly, or fix the operand.",
+                            )
+                        )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -4160,6 +4344,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_comparisons(tree, changed, _real))
     findings.extend(_check_conditionals(tree, changed, _real))
     findings.extend(_check_numbers(tree, changed, _real))
+    findings.extend(_check_booleans(tree, changed, _real))
     return findings
 
 
