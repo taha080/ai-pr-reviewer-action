@@ -30,7 +30,7 @@ from src.report import MARKER, make_marker, render_report, verdict  # noqa: E402
 
 GITHUB_API = "https://api.github.com"
 GROQ_API = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = "llama-3.3-70b-versatile"
+GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_MAX_FINDINGS = 30
 
 
@@ -126,6 +126,7 @@ def groq_summary(findings_text: str, diff_excerpt: str, api_key: str) -> str | N
         ],
         "temperature": 0.2,
         "max_tokens": 400,
+        "reasoning_effort": "low",
     }
     request = urllib.request.Request(GROQ_API, data=json.dumps(payload).encode(), method="POST")
     request.add_header("Authorization", f"Bearer {api_key}")
@@ -177,12 +178,12 @@ def main() -> int:
         return 2
 
     files = get_pr_files(repo, pr_number, token)
-    findings = review_files(files, ignore_rules)[:max_findings]
-    body = render_report(findings, repo, pr_number, marker=marker)
+    findings = review_files(files, ignore_rules)
+    body = render_report(findings, repo, pr_number, marker=marker, limit=max_findings)
 
     if groq_key:
         findings_text = "\n".join(
-            f"- [{f.severity}] {f.rule} {f.path}:{f.line} {f.message}" for f in findings
+            f"- [{f.severity}] {f.rule} {f.path}:{f.line} {f.message}" for f in findings[:max_findings]
         ) or "No findings."
         excerpt = "\n".join(f.new_text for f in files)[:4000]
         summary = groq_summary(findings_text, excerpt, groq_key)
