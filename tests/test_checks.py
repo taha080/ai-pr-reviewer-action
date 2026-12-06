@@ -4834,6 +4834,229 @@ class TestBooleanRules(unittest.TestCase):
         )
 
 
+class TestTupleRules(unittest.TestCase):
+    def test_empty_tuple_call_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def empty() -> tuple:
++    \"\"\"Return an empty tuple.\"\"\"
++    return tuple()
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "TUP101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_tuple_of_iterable_not_flagged_as_empty(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def frozen(items: list) -> tuple:
++    \"\"\"Return the items as a tuple.\"\"\"
++    return tuple(items)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "TUP101" for f in findings))
+
+    def test_tuple_of_list_literal_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def pair() -> tuple:
++    \"\"\"Return a pair.\"\"\"
++    return tuple([1, 2])
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "TUP102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_tuple_of_tuple_literal_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def pair() -> tuple:
++    \"\"\"Return a pair.\"\"\"
++    return tuple((1, 2))
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "TUP102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_tuple_of_name_not_flagged_as_literal(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def frozen(items: list) -> tuple:
++    \"\"\"Return the items as a tuple.\"\"\"
++    return tuple(items)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "TUP102" for f in findings))
+
+    def test_identity_generator_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def frozen(items: list) -> tuple:
++    \"\"\"Return a tuple copy of the items.\"\"\"
++    return tuple(item for item in items)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "TUP103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_transforming_generator_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def doubled(items: list) -> tuple:
++    \"\"\"Return each item doubled, as a tuple.\"\"\"
++    return tuple(item * 2 for item in items)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "TUP103" for f in findings))
+
+    def test_filtered_generator_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def present(items: list) -> tuple:
++    \"\"\"Return the truthy items as a tuple.\"\"\"
++    return tuple(item for item in items if item)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "TUP103" for f in findings))
+
+    def test_rebuild_with_tuple_literal_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,5 @@
++def extend(items: tuple, extra: object) -> tuple:
++    \"\"\"Return the items with one extra element.\"\"\"
++    items = items + (extra,)
++    return items
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "TUP104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_augmented_add_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,5 @@
++def extend(items: tuple, extra: object) -> tuple:
++    \"\"\"Return the items with one extra element.\"\"\"
++    items += (extra,)
++    return items
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "TUP104" for f in findings))
+
+    def test_concat_of_other_name_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def joined(first: tuple, second: tuple) -> tuple:
++    \"\"\"Return the two tuples joined.\"\"\"
++    return first + second
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "TUP104" for f in findings))
+
+    def test_constant_index_into_literal_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def middle(first: int, second: int, third: int) -> int:
++    \"\"\"Return the middle value.\"\"\"
++    return (first, second, third)[1]
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "TUP105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_negative_index_into_literal_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def last(first: int, second: int) -> int:
++    \"\"\"Return the last value.\"\"\"
++    return (first, second)[-1]
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "TUP105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_out_of_range_index_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def pick(first: int, second: int) -> int:
++    \"\"\"Return a value past the end.\"\"\"
++    return (first, second)[5]
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "TUP105" for f in findings))
+
+    def test_variable_index_into_name_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def pick(items: tuple, index: int) -> object:
++    \"\"\"Return the item at the index.\"\"\"
++    return items[index]
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "TUP105" for f in findings))
+
+    def test_clean_code_no_tuple_findings(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,9 @@
++def frozen(items: list) -> tuple:
++    \"\"\"Return the items as a tuple.\"\"\"
++    return tuple(items)
++
++
++def pair(first: int, second: int) -> tuple:
++    \"\"\"Return the two values as a pair.\"\"\"
++    return (first, second)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(
+            rules & {"TUP101", "TUP102", "TUP103", "TUP104", "TUP105"}
+        )
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
