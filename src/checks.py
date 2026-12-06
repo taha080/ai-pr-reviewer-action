@@ -4173,6 +4173,159 @@ def _check_booleans(
     return findings
 
 
+def _check_tuples(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python tuple rules TUP101–TUP105 (AST-based).
+
+    TUP101 (info): ``tuple()`` with no arguments — the empty-tuple
+    literal ``()`` is shorter and clearer. TUP102 (warning):
+    ``tuple([...])`` / ``tuple((...))`` — building a tuple from a
+    list or tuple literal just to convert it; the tuple display
+    ``(...)`` says the same thing directly. TUP103 (warning): an
+    identity generator, ``tuple(x for x in items)`` — it copies
+    the iterable element for element without changing anything,
+    so ``tuple(items)`` says the same thing in one call. TUP104
+    (warning): ``items = items + (extra,)`` — rebuilding the
+    tuple just to add to it; ``items += (extra,)`` is the
+    augmented form of the same rebinding. TUP105 (warning):
+    ``(first, second, third)[1]`` — indexing a tuple literal
+    with a constant index just to read one element back out;
+    use the element directly.
+    Best-effort limits: names and expression shapes only, since
+    types cannot be known from a diff fragment; TUP102 only
+    recognises a bare ``tuple(...)`` call with a single list or
+    tuple literal argument, TUP103 only a single-generator
+    generator expression whose element is exactly the loop
+    variable, TUP104 only the ``x = x + (...)`` form with a
+    tuple literal on the right, and TUP105 only a constant
+    integer index (including negative indexes) into a tuple
+    literal whose elements are all plain expressions.
+    """
+    findings: list[Finding] = []
+
+    def _const_int(expr: ast.expr) -> int | None:
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, int):
+            return expr.value
+        if (
+            isinstance(expr, ast.UnaryOp)
+            and isinstance(expr.op, ast.USub)
+            and isinstance(expr.operand, ast.Constant)
+            and isinstance(expr.operand.value, int)
+        ):
+            return -expr.operand.value
+        return None
+
+    for node in ast.walk(tree):
+        # TUP101 — tuple() with no arguments.
+        if isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "tuple"
+                and not node.args
+                and not node.keywords
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "info",
+                        "TUP101",
+                        "tuple() with no arguments — an empty tuple in longhand.",
+                        "Use the literal () instead.",
+                    )
+                )
+
+            # TUP102 — tuple([...]) / tuple((...)) literal argument.
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "tuple"
+                and len(node.args) == 1
+                and not node.keywords
+                and isinstance(node.args[0], (ast.List, ast.Tuple))
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "TUP102",
+                        "tuple(...) built from a literal just to convert it.",
+                        "Use the tuple display (...) directly.",
+                    )
+                )
+
+            # TUP103 — tuple(x for x in items) identity generator.
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "tuple"
+                and len(node.args) == 1
+                and not node.keywords
+                and isinstance(node.args[0], ast.GeneratorExp)
+                and len(node.args[0].generators) == 1
+            ):
+                gen = node.args[0].generators[0]
+                if (
+                    not gen.ifs
+                    and not gen.is_async
+                    and isinstance(gen.target, ast.Name)
+                    and isinstance(node.args[0].elt, ast.Name)
+                    and node.args[0].elt.id == gen.target.id
+                ):
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "TUP103",
+                            "Identity generator 'tuple(x for x in items)' copies the iterable unchanged.",
+                            "Use tuple(items) — same copy, one call.",
+                        )
+                    )
+
+        # TUP104 — items = items + (extra,)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            value = node.value
+            if (
+                isinstance(target, ast.Name)
+                and isinstance(value, ast.BinOp)
+                and isinstance(value.op, ast.Add)
+                and isinstance(value.left, ast.Name)
+                and value.left.id == target.id
+                and isinstance(value.right, ast.Tuple)
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "TUP104",
+                        "Rebuilding the tuple with 'items = items + (...)' just to add to it.",
+                        "Use items += (...) — the augmented form of the same rebinding.",
+                    )
+                )
+
+        # TUP105 — (first, second, third)[1] constant index into a literal.
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Tuple):
+            index = _const_int(node.slice)
+            if index is not None and node.value.elts:
+                size = len(node.value.elts)
+                if -size <= index < size:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "TUP105",
+                            "Indexing a tuple literal with a constant index just to read one element back out.",
+                            "Use the element directly instead of building the tuple first.",
+                        )
+                    )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -4345,6 +4498,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_conditionals(tree, changed, _real))
     findings.extend(_check_numbers(tree, changed, _real))
     findings.extend(_check_booleans(tree, changed, _real))
+    findings.extend(_check_tuples(tree, changed, _real))
     return findings
 
 
