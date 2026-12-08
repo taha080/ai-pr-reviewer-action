@@ -4326,6 +4326,193 @@ def _check_tuples(
     return findings
 
 
+def _check_files(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python file-I/O rules FIO101–FIO105 (AST-based).
+
+    FIO101 (info): ``open(...)`` in text mode without an explicit
+    ``encoding=`` — the default encoding is locale-dependent, so the
+    same code can read different bytes on different machines; pass
+    ``encoding="utf-8"``. FIO102 (warning): an explicit ``.close()``
+    call with no arguments — the handle is managed by hand and leaks
+    if an error is raised before the call; use ``with`` instead.
+    FIO103 (warning): ``.read().splitlines()`` /
+    ``.read().split("\\n")`` — reading the whole file into memory
+    just to split it into lines; iterate the file object directly.
+    FIO104 (warning): ``for ... in f.readlines():`` — building a
+    list of every line first; iterate the file object directly.
+    FIO105 (warning): ``json.loads(handle.read())`` — reading the
+    whole file into a string just to parse it; ``json.load(handle)``
+    parses from the file object directly.
+    Best-effort limits: only the bare ``open`` / ``json`` names are
+    recognised; FIO101 skips binary modes (a mode containing ``"b"``)
+    and any call that already passes ``encoding=``, and only flags
+    when the mode is absent or a string constant (a mode held in a
+    variable cannot be checked); FIO102 flags any no-argument
+    ``.close()`` call since the receiver type cannot be known from
+    a diff fragment; FIO103 only recognises ``splitlines()`` with no
+    arguments and ``split("\\n")`` with exactly that argument, both
+    applied to a bare ``.read()`` call; FIO104 only recognises a
+    ``readlines()`` call with no arguments as the ``for`` target;
+    FIO105 only recognises ``json.loads(...)`` whose single argument
+    is a bare ``.read()`` call.
+    """
+    findings: list[Finding] = []
+
+    def _is_read_call(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "read"
+            and not node.args
+            and not node.keywords
+        )
+
+    def _open_mode(node: ast.Call) -> ast.AST | None:
+        mode: ast.AST | None = None
+        if len(node.args) >= 2:
+            mode = node.args[1]
+        for keyword in node.keywords:
+            if keyword.arg == "mode":
+                mode = keyword.value
+        return mode
+
+    def _mode_is_binary(node: ast.Call) -> bool:
+        mode = _open_mode(node)
+        return (
+            isinstance(mode, ast.Constant)
+            and isinstance(mode.value, str)
+            and "b" in mode.value
+        )
+
+    def _mode_is_known_text(node: ast.Call) -> bool:
+        mode = _open_mode(node)
+        if mode is None:
+            return True
+        return isinstance(mode, ast.Constant) and isinstance(mode.value, str)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            # FIO101 — open(...) in text mode without encoding=.
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "open"
+                and not any(kw.arg == "encoding" for kw in node.keywords)
+                and not _mode_is_binary(node)
+                and _mode_is_known_text(node)
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "info",
+                        "FIO101",
+                        "open() in text mode without an explicit encoding — the default encoding is locale-dependent.",
+                        'Pass encoding="utf-8" explicitly.',
+                    )
+                )
+
+            # FIO102 — explicit .close() call with no arguments.
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "close"
+                and not node.args
+                and not node.keywords
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "FIO102",
+                        "Explicit .close() call — the handle is managed by hand.",
+                        "Use 'with ... :' so the handle closes even when an error is raised.",
+                    )
+                )
+
+            # FIO103 — .read().splitlines() / .read().split("\n").
+            if (
+                isinstance(node.func, ast.Attribute)
+                and _is_read_call(node.func.value)
+            ):
+                if (
+                    node.func.attr == "splitlines"
+                    and not node.args
+                    and not node.keywords
+                ):
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "FIO103",
+                            ".read().splitlines() reads the whole file into memory just to split it into lines.",
+                            "Iterate the file object directly instead.",
+                        )
+                    )
+                elif (
+                    node.func.attr == "split"
+                    and len(node.args) == 1
+                    and not node.keywords
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "\n"
+                ):
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "FIO103",
+                            '.read().split("\\n") reads the whole file into memory just to split it into lines.',
+                            "Iterate the file object directly instead.",
+                        )
+                    )
+
+            # FIO105 — json.loads(handle.read()).
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "loads"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "json"
+                and len(node.args) == 1
+                and not node.keywords
+                and _is_read_call(node.args[0])
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "FIO105",
+                        "json.loads(handle.read()) reads the whole file into a string just to parse it.",
+                        "Use json.load(handle) to parse from the file object directly.",
+                    )
+                )
+
+        # FIO104 — for ... in f.readlines():
+        if isinstance(node, ast.For):
+            if (
+                isinstance(node.iter, ast.Call)
+                and isinstance(node.iter.func, ast.Attribute)
+                and node.iter.func.attr == "readlines"
+                and not node.iter.args
+                and not node.iter.keywords
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "FIO104",
+                        "Looping over f.readlines() builds a list of every line first.",
+                        "Iterate the file object directly: 'for line in f:'.",
+                    )
+                )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -4499,6 +4686,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_numbers(tree, changed, _real))
     findings.extend(_check_booleans(tree, changed, _real))
     findings.extend(_check_tuples(tree, changed, _real))
+    findings.extend(_check_files(tree, changed, _real))
     return findings
 
 
