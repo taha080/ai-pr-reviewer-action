@@ -5057,6 +5057,250 @@ class TestTupleRules(unittest.TestCase):
         )
 
 
+class TestFileRules(unittest.TestCase):
+    def test_open_without_encoding_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def read(path: str) -> str:
++    \"\"\"Read a file.\"\"\"
++    with open(path) as handle:
++        return handle.read()
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "FIO101"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_open_with_encoding_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def read(path: str) -> str:
++    \"\"\"Read a file.\"\"\"
++    with open(path, encoding="utf-8") as handle:
++        return handle.read()
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO101" for f in findings))
+
+    def test_open_binary_mode_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def read(path: str) -> bytes:
++    \"\"\"Read a binary file.\"\"\"
++    with open(path, "rb") as handle:
++        return handle.read()
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO101" for f in findings))
+
+    def test_open_mode_keyword_binary_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def write(path: str, data: bytes) -> None:
++    \"\"\"Write a binary file.\"\"\"
++    with open(path, mode="wb") as handle:
++        handle.write(data)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO101" for f in findings))
+
+    def test_open_variable_mode_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,4 @@
++def read(path: str, mode: str) -> str:
++    \"\"\"Read a file in the given mode.\"\"\"
++    with open(path, mode) as handle:
++        return handle.read()
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO101" for f in findings))
+
+    def test_explicit_close_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def close_file(handle) -> None:
++    \"\"\"Close a file handle.\"\"\"
++    handle.close()
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "FIO102"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_close_with_arguments_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def close_connection(connection) -> None:
++    \"\"\"Close a connection gracefully.\"\"\"
++    connection.close(True)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO102" for f in findings))
+
+    def test_read_splitlines_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def lines(handle) -> list:
++    \"\"\"Split file text into lines.\"\"\"
++    return handle.read().splitlines()
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "FIO103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_read_split_newline_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def lines(handle) -> list:
++    \"\"\"Split file text into lines.\"\"\"
++    return handle.read().split("\\n")
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "FIO103"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_read_split_other_separator_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def fields(handle) -> list:
++    \"\"\"Split file text into fields.\"\"\"
++    return handle.read().split(",")
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO103" for f in findings))
+
+    def test_splitlines_without_read_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def lines(text: str) -> list:
++    \"\"\"Split text into lines.\"\"\"
++    return text.splitlines()
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO103" for f in findings))
+
+    def test_readlines_loop_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,6 @@
++def count_lines(handle) -> int:
++    \"\"\"Count the lines in a file.\"\"\"
++    total = 0
++    for line in handle.readlines():
++        total += len(line)
++    return total
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "FIO104"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 4)
+
+    def test_readlines_assigned_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def lines(handle) -> list:
++    \"\"\"Read all lines into a list.\"\"\"
++    return handle.readlines()
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO104" for f in findings))
+
+    def test_json_loads_read_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def load_data(handle) -> dict:
++    \"\"\"Parse JSON from a file.\"\"\"
++    return json.loads(handle.read())
++"""
+        findings = review_files(parse_unified_diff(diff))
+        flagged = [f for f in findings if f.rule == "FIO105"]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_json_loads_text_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def load_data(text: str) -> dict:
++    \"\"\"Parse JSON from text.\"\"\"
++    return json.loads(text)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO105" for f in findings))
+
+    def test_json_load_not_flagged(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,3 @@
++def load_data(handle) -> dict:
++    \"\"\"Parse JSON from a file.\"\"\"
++    return json.load(handle)
++"""
+        findings = review_files(parse_unified_diff(diff))
+        self.assertFalse(any(f.rule == "FIO105" for f in findings))
+
+    def test_clean_code_no_file_findings(self):
+        diff = """diff --git a/x.py b/x.py
+--- a/x.py
++++ b/x.py
+@@ -1,0 +1,12 @@
++def read(path: str) -> str:
++    \"\"\"Read a file.\"\"\"
++    with open(path, encoding="utf-8") as handle:
++        return handle.read()
++
++
++def count_lines(path: str) -> int:
++    \"\"\"Count the lines in a file.\"\"\"
++    total = 0
++    with open(path, encoding="utf-8") as handle:
++        for line in handle:
++            total += len(line)
++    return total
++"""
+        findings = review_files(parse_unified_diff(diff))
+        rules = {f.rule for f in findings}
+        self.assertFalse(
+            rules & {"FIO101", "FIO102", "FIO103", "FIO104", "FIO105"}
+        )
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
