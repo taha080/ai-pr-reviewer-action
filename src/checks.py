@@ -4512,6 +4512,158 @@ def _check_files(
 
     return findings
 
+def _check_exceptions(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python exception-design rules EXC101–EXC105 (AST-based).
+
+    EXC101 (warning): raising the generic ``Exception`` type — callers
+    cannot catch the failure precisely; raise a specific type such as
+    ``ValueError`` or a domain error. EXC102 (warning): a ``try`` whose
+    only handler body is a bare ``raise`` and which has no ``else`` or
+    ``finally`` — the handler changes nothing, so the whole ``try`` is
+    redundant. EXC103 (warning): ``return`` / ``break`` / ``continue``
+    inside a ``finally`` block — it silently discards any exception in
+    flight (and any return value from the ``try``). EXC104 (error):
+    ``raise NotImplemented`` — ``NotImplemented`` is a constant, not an
+    exception, so this raises ``TypeError`` instead; the exception type
+    is ``NotImplementedError``. EXC105 (warning): the same exception
+    type caught by two handlers of one ``try`` — handlers are tried in
+    order, so the later one can never run.
+    Best-effort limits: EXC101 only recognises the bare ``Exception``
+    name, raised directly or called; EXC102 requires exactly one
+    handler whose body is exactly one bare ``raise`` and no ``else`` /
+    ``finally``; EXC103 looks through nested statements in the
+    ``finally`` body but not into nested functions, classes or loops
+    (a ``break`` there belongs to that loop); EXC104 only recognises
+    the bare ``NotImplemented`` name, raised directly or called;
+    EXC105 compares handler types by their written name, including
+    names inside a tuple of types, so aliases of the same exception
+    under different names are not detected.
+    """
+    findings: list[Finding] = []
+
+    def _raised_name(exc: ast.expr | None) -> str | None:
+        if isinstance(exc, ast.Name):
+            return exc.id
+        if isinstance(exc, ast.Call) and isinstance(exc.func, ast.Name):
+            return exc.func.id
+        return None
+
+    def _handler_names(handler: ast.ExceptHandler) -> list[str]:
+        if isinstance(handler.type, ast.Name):
+            return [handler.type.id]
+        if isinstance(handler.type, ast.Attribute):
+            return [handler.type.attr]
+        if isinstance(handler.type, ast.Tuple):
+            names: list[str] = []
+            for elt in handler.type.elts:
+                if isinstance(elt, ast.Name):
+                    names.append(elt.id)
+                elif isinstance(elt, ast.Attribute):
+                    names.append(elt.attr)
+            return names
+        return []
+
+    def _check_finally(body: list[ast.stmt]) -> None:
+        for stmt in body:
+            if isinstance(stmt, (ast.Return, ast.Break, ast.Continue)):
+                word = type(stmt).__name__.lower()
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(stmt, "lineno", 0)),
+                        "warning",
+                        "EXC103",
+                        f"'{word}' inside a finally block silently discards any exception in flight.",
+                        "Let the finally block clean up only; return or break after the try instead.",
+                    )
+                )
+                continue
+            if isinstance(
+                stmt,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.For,
+                    ast.AsyncFor,
+                    ast.While,
+                ),
+            ):
+                continue
+            for child in ast.iter_child_nodes(stmt):
+                if isinstance(child, ast.stmt):
+                    _check_finally([child])
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Raise):
+            name = _raised_name(node.exc)
+            if name == "Exception":
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "EXC101",
+                        "Raising the generic Exception type — callers cannot catch this failure precisely.",
+                        "Raise a specific type instead, such as ValueError or a domain error.",
+                    )
+                )
+            elif name == "NotImplemented":
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "error",
+                        "EXC104",
+                        "raise NotImplemented raises TypeError — NotImplemented is a constant, not an exception.",
+                        "Use raise NotImplementedError(...) instead.",
+                    )
+                )
+
+        if isinstance(node, ast.Try):
+            # EXC102 — try/except that only re-raises, changing nothing.
+            if (
+                len(node.handlers) == 1
+                and not node.orelse
+                and not node.finalbody
+                and len(node.handlers[0].body) == 1
+                and isinstance(node.handlers[0].body[0], ast.Raise)
+                and node.handlers[0].body[0].exc is None
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "EXC102",
+                        "try/except whose handler only re-raises changes nothing.",
+                        "Remove the try/except, or handle the error in the handler.",
+                    )
+                )
+            # EXC105 — same type caught twice; the later handler is dead.
+            seen: set[str] = set()
+            for handler in node.handlers:
+                for name in _handler_names(handler):
+                    if name in seen:
+                        findings.append(
+                            Finding(
+                                changed.path,
+                                _real(getattr(handler, "lineno", 0)),
+                                "warning",
+                                "EXC105",
+                                f"Duplicate except handler for {name} — the earlier handler already catches it, so this one can never run.",
+                                "Remove the duplicate handler, or catch a different type here.",
+                            )
+                        )
+                    seen.add(name)
+            # EXC103 — return/break/continue inside finally.
+            if node.finalbody:
+                _check_finally(node.finalbody)
+
+    return findings
+
 
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
@@ -4687,6 +4839,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_booleans(tree, changed, _real))
     findings.extend(_check_tuples(tree, changed, _real))
     findings.extend(_check_files(tree, changed, _real))
+    findings.extend(_check_exceptions(tree, changed, _real))
     return findings
 
 
