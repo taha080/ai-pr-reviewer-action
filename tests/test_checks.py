@@ -5301,6 +5301,203 @@ class TestFileRules(unittest.TestCase):
         )
 
 
+class TestExceptionRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        lines = body.strip("\n").split("\n")
+        diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        diff += f"@@ -1,0 +1,{len(lines)} @@\n"
+        diff += "\n".join("+" + line for line in lines) + "\n"
+        findings = review_files(parse_unified_diff(diff))
+        return [f for f in findings if f.rule == rule]
+
+    def test_generic_exception_call_flagged(self):
+        body = """
+def require(name: str) -> str:
+    \"\"\"Require a name.\"\"\"
+    if not name:
+        raise Exception("name is required")
+    return name
+"""
+        flagged = self._flagged(body, "EXC101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 4)
+
+    def test_generic_exception_bare_flagged(self):
+        flagged = self._flagged("raise Exception\n", "EXC101")
+        self.assertEqual(len(flagged), 1)
+
+    def test_specific_exception_not_flagged(self):
+        body = """
+def require(name: str) -> str:
+    \"\"\"Require a name.\"\"\"
+    if not name:
+        raise ValueError("name is required")
+    return name
+"""
+        self.assertEqual(self._flagged(body, "EXC101"), [])
+
+    def test_redundant_reraise_flagged(self):
+        body = """
+def parse(text: str) -> int:
+    \"\"\"Parse an integer.\"\"\"
+    try:
+        return int(text)
+    except ValueError:
+        raise
+"""
+        flagged = self._flagged(body, "EXC102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_reraise_with_finally_not_flagged(self):
+        body = """
+def parse(text: str) -> int:
+    \"\"\"Parse an integer.\"\"\"
+    try:
+        return int(text)
+    except ValueError:
+        raise
+    finally:
+        cleanup()
+"""
+        self.assertEqual(self._flagged(body, "EXC102"), [])
+
+    def test_handler_that_handles_not_flagged(self):
+        body = """
+def parse(text: str) -> int:
+    \"\"\"Parse an integer.\"\"\"
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+"""
+        self.assertEqual(self._flagged(body, "EXC102"), [])
+
+    def test_return_in_finally_flagged(self):
+        body = """
+def run() -> str:
+    \"\"\"Run the job.\"\"\"
+    try:
+        return "work"
+    finally:
+        return "cleanup"
+"""
+        flagged = self._flagged(body, "EXC103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 6)
+
+    def test_break_in_finally_flagged(self):
+        body = """
+def run(items: list) -> None:
+    \"\"\"Run over items.\"\"\"
+    for item in items:
+        try:
+            process(item)
+        finally:
+            break
+"""
+        self.assertEqual(len(self._flagged(body, "EXC103")), 1)
+
+    def test_cleanup_in_finally_not_flagged(self):
+        body = """
+def run() -> str:
+    \"\"\"Run the job.\"\"\"
+    try:
+        return "work"
+    finally:
+        cleanup()
+"""
+        self.assertEqual(self._flagged(body, "EXC103"), [])
+
+    def test_break_in_loop_inside_finally_not_flagged(self):
+        body = """
+def run() -> None:
+    \"\"\"Run the job.\"\"\"
+    try:
+        work()
+    finally:
+        for item in items:
+            break
+"""
+        self.assertEqual(self._flagged(body, "EXC103"), [])
+
+    def test_raise_not_implemented_flagged(self):
+        body = """
+def render() -> str:
+    \"\"\"Render the page.\"\"\"
+    raise NotImplemented
+"""
+        flagged = self._flagged(body, "EXC104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "error")
+
+    def test_raise_not_implemented_call_flagged(self):
+        flagged = self._flagged("raise NotImplemented()\n", "EXC104")
+        self.assertEqual(len(flagged), 1)
+
+    def test_raise_not_implemented_error_not_flagged(self):
+        body = """
+def render() -> str:
+    \"\"\"Render the page.\"\"\"
+    raise NotImplementedError
+"""
+        self.assertEqual(self._flagged(body, "EXC104"), [])
+
+    def test_duplicate_handler_flagged(self):
+        body = """
+def parse(text: str) -> int:
+    \"\"\"Parse an integer.\"\"\"
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+    except ValueError:
+        return -1
+"""
+        flagged = self._flagged(body, "EXC105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 7)
+
+    def test_duplicate_inside_tuple_flagged(self):
+        body = """
+def parse(text: str) -> int:
+    \"\"\"Parse an integer.\"\"\"
+    try:
+        return int(text)
+    except (ValueError, TypeError):
+        return 0
+    except TypeError:
+        return -1
+"""
+        self.assertEqual(len(self._flagged(body, "EXC105")), 1)
+
+    def test_distinct_handlers_not_flagged(self):
+        body = """
+def parse(text: str) -> int:
+    \"\"\"Parse an integer.\"\"\"
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+    except TypeError:
+        return -1
+"""
+        self.assertEqual(self._flagged(body, "EXC105"), [])
+
+    def test_clean_code_no_exception_findings(self):
+        body = """
+def parse(text: str) -> int:
+    \"\"\"Parse an integer.\"\"\"
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+"""
+        for rule in ("EXC101", "EXC102", "EXC103", "EXC104", "EXC105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
