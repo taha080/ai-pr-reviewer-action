@@ -5498,6 +5498,204 @@ def parse(text: str) -> int:
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestContextManagerRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        lines = body.strip("\n").split("\n")
+        diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        diff += f"@@ -1,0 +1,{len(lines)} @@\n"
+        diff += "\n".join("+" + line for line in lines) + "\n"
+        findings = review_files(parse_unified_diff(diff))
+        return [f for f in findings if f.rule == rule]
+
+    def test_empty_with_flagged(self):
+        body = """
+def hold(lock: object) -> None:
+    \"\"\"Hold a lock.\"\"\"
+    with lock:
+        pass
+"""
+        flagged = self._flagged(body, "CM101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_with_with_work_not_flagged(self):
+        body = """
+def hold(lock: object) -> None:
+    \"\"\"Hold and work.\"\"\"
+    with lock:
+        work()
+"""
+        self.assertEqual(self._flagged(body, "CM101"), [])
+
+    def test_unused_open_handle_flagged(self):
+        body = """
+def read(path: str) -> str:
+    \"\"\"Open and ignore.\"\"\"
+    with open(path, encoding="utf-8") as handle:
+        return "opened"
+"""
+        flagged = self._flagged(body, "CM102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_used_open_handle_not_flagged(self):
+        body = """
+def read(path: str) -> str:
+    \"\"\"Read a file.\"\"\"
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+"""
+        self.assertEqual(self._flagged(body, "CM102"), [])
+
+    def test_open_without_binding_not_flagged(self):
+        body = """
+def touch(path: str) -> None:
+    \"\"\"Open and close.\"\"\"
+    with open(path, encoding="utf-8"):
+        work()
+"""
+        self.assertEqual(self._flagged(body, "CM102"), [])
+
+    def test_nested_with_flagged(self):
+        body = """
+def read_both(first: str, second: str) -> str:
+    \"\"\"Read both.\"\"\"
+    with open(first, encoding="utf-8") as one:
+        with open(second, encoding="utf-8") as two:
+            return one.read() + two.read()
+"""
+        flagged = self._flagged(body, "CM103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_single_with_two_items_not_flagged(self):
+        body = """
+def read_merged(first: str, second: str) -> str:
+    \"\"\"Read merged.\"\"\"
+    with open(first, encoding="utf-8") as one, open(second, encoding="utf-8") as two:
+        return one.read() + two.read()
+"""
+        self.assertEqual(self._flagged(body, "CM103"), [])
+
+    def test_enter_called_directly_flagged(self):
+        body = """
+def enter(lock: object) -> None:
+    \"\"\"Enter by hand.\"\"\"
+    lock.__enter__()
+"""
+        flagged = self._flagged(body, "CM104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_exit_called_directly_flagged(self):
+        body = """
+def leave(lock: object) -> None:
+    \"\"\"Leave by hand.\"\"\"
+    lock.__exit__(None, None, None)
+"""
+        flagged = self._flagged(body, "CM104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_with_statement_not_flagged(self):
+        body = """
+def hold(lock: object) -> None:
+    \"\"\"Hold and work.\"\"\"
+    with lock:
+        work()
+"""
+        self.assertEqual(self._flagged(body, "CM104"), [])
+
+    def test_open_inside_loop_flagged(self):
+        body = """
+def read_many(paths: list) -> list:
+    \"\"\"Read many.\"\"\"
+    rows = []
+    for path in paths:
+        with open(path, encoding="utf-8") as handle:
+            rows.append(handle.read())
+    return rows
+"""
+        flagged = self._flagged(body, "CM105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 5)
+
+    def test_open_outside_loop_not_flagged(self):
+        body = """
+def read(path: str) -> str:
+    \"\"\"Read a file.\"\"\"
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+"""
+        self.assertEqual(self._flagged(body, "CM105"), [])
+
+    def test_open_inside_loop_in_if_flagged(self):
+        body = """
+def read_many(paths: list) -> list:
+    \"\"\"Read when asked.\"\"\"
+    rows = []
+    for path in paths:
+        if path:
+            with open(path, encoding="utf-8") as handle:
+                rows.append(handle.read())
+    return rows
+"""
+        flagged = self._flagged(body, "CM105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 6)
+
+    def test_open_in_nested_function_in_loop_not_flagged(self):
+        body = """
+def read_many(paths: list) -> list:
+    \"\"\"Define a helper in a loop.\"\"\"
+    rows = []
+    for path in paths:
+        def helper() -> str:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read()
+        rows.append(helper())
+    return rows
+"""
+        self.assertEqual(self._flagged(body, "CM105"), [])
+
+    def test_nested_loops_flagged_once(self):
+        body = """
+def read_all(groups: list) -> list:
+    \"\"\"Read all.\"\"\"
+    rows = []
+    for group in groups:
+        for path in group:
+            with open(path, encoding="utf-8") as handle:
+                rows.append(handle.read())
+    return rows
+"""
+        flagged = self._flagged(body, "CM105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 6)
+
+    def test_non_open_manager_in_loop_not_flagged(self):
+        body = """
+def hold_all(locks: list) -> None:
+    \"\"\"Hold each lock.\"\"\"
+    for lock in locks:
+        with lock:
+            work()
+"""
+        self.assertEqual(self._flagged(body, "CM105"), [])
+
+    def test_clean_code_no_context_findings(self):
+        body = """
+def read_merged(first: str, second: str) -> str:
+    \"\"\"Read merged.\"\"\"
+    with open(first, encoding="utf-8") as one, open(second, encoding="utf-8") as two:
+        return one.read() + two.read()
+"""
+        for rule in ("CM101", "CM102", "CM103", "CM104", "CM105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
