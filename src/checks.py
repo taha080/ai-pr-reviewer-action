@@ -4665,6 +4665,138 @@ def _check_exceptions(
     return findings
 
 
+def _check_context_managers(
+    tree: ast.AST, changed: ChangedFile, _real
+) -> list[Finding]:
+    """Python context-manager rules CM101–CM105 (AST-based).
+
+    CM101 (warning): a ``with`` statement whose body is only ``pass``
+    — the manager is entered and exited with no work done. CM102
+    (warning): ``with open(...) as name:`` where ``name`` is never used
+    in the body — the file is opened for nothing. CM103 (info): a
+    ``with`` statement nested as the only statement of another ``with``
+    statement's body — the two can be merged into one
+    ``with a, b:``. CM104 (warning): calling ``.__enter__()`` or
+    ``.__exit__()`` directly instead of using a ``with`` statement —
+    an exception between the calls leaves the manager unreleased.
+    CM105 (warning): ``with open(...)`` inside a loop body — the file
+    is reopened on every iteration; open it once outside the loop.
+    Best-effort limits: CM102 only recognises a bare ``open(...)``
+    call as the ``with`` item and counts any load of the bound name
+    anywhere in the body, including inside nested functions; CM103
+    only fires when the outer ``with`` has exactly one item and its
+    body is exactly the inner ``with``; CM104 only recognises the
+    literal ``__enter__`` / ``__exit__`` attribute names; CM105 only
+    recognises a bare ``open(...)`` call as a ``with`` item and does
+    not descend into nested function or class definitions inside the
+    loop, so a manager entered by a helper defined in the loop is not
+    flagged.
+    """
+    findings: list[Finding] = []
+    _cm105_seen: set[int] = set()
+
+    def _is_open_call(expr: ast.expr) -> bool:
+        return isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "open"
+
+    def _check_loop_body(body: list[ast.stmt]) -> None:
+        for stmt in body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(stmt, ast.With):
+                for item in stmt.items:
+                    if _is_open_call(item.context_expr):
+                        line = _real(getattr(stmt, "lineno", 0))
+                        if line not in _cm105_seen:
+                            _cm105_seen.add(line)
+                            findings.append(
+                                Finding(
+                                    changed.path,
+                                    line,
+                                    "warning",
+                                    "CM105",
+                                    "with open(...) inside a loop reopens the file on every iteration.",
+                                    "Open the file once outside the loop and read inside it.",
+                                )
+                            )
+                        break
+                _check_loop_body(stmt.body)
+                continue
+            for child in ast.iter_child_nodes(stmt):
+                if isinstance(child, ast.stmt):
+                    _check_loop_body([child])
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With):
+            # CM101 — with body that is only pass.
+            if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "CM101",
+                        "with statement whose body is only pass enters and exits the manager with no work done.",
+                        "Remove the with statement, or move the work that needs the manager inside it.",
+                    )
+                )
+            # CM102 — open(...) as name: where name is never used.
+            for item in node.items:
+                if item.optional_vars is None or not _is_open_call(item.context_expr):
+                    continue
+                if not isinstance(item.optional_vars, ast.Name):
+                    continue
+                used = any(
+                    isinstance(child, ast.Name)
+                    and isinstance(child.ctx, ast.Load)
+                    and child.id == item.optional_vars.id
+                    for child in ast.walk(ast.Module(body=node.body, type_ignores=[]))
+                )
+                if not used:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "CM102",
+                            f"Opened file bound to '{item.optional_vars.id}' is never used inside the with block.",
+                            "Use the handle inside the block, or drop the 'as ...' binding.",
+                        )
+                    )
+            # CM103 — nested with that could be merged into one.
+            if (
+                len(node.items) == 1
+                and len(node.body) == 1
+                and isinstance(node.body[0], ast.With)
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "info",
+                        "CM103",
+                        "Nested with statements can be merged into a single with statement.",
+                        "Write with open(...) as first, open(...) as second: instead of nesting.",
+                    )
+                )
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in ("__enter__", "__exit__"):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "CM104",
+                        f"Calling .{node.func.attr}() directly bypasses the with statement's cleanup guarantee.",
+                        "Use a with statement so the manager is released even if an exception is raised.",
+                    )
+                )
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            _check_loop_body(node.body)
+            _check_loop_body(node.orelse)
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -4840,6 +4972,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_tuples(tree, changed, _real))
     findings.extend(_check_files(tree, changed, _real))
     findings.extend(_check_exceptions(tree, changed, _real))
+    findings.extend(_check_context_managers(tree, changed, _real))
     return findings
 
 
