@@ -5696,6 +5696,205 @@ def read_merged(first: str, second: str) -> str:
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestDecoratorRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        lines = body.strip("\n").split("\n")
+        diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        diff += f"@@ -1,0 +1,{len(lines)} @@\n"
+        diff += "\n".join("+" + line for line in lines) + "\n"
+        findings = review_files(parse_unified_diff(diff))
+        return [f for f in findings if f.rule == rule]
+
+    def test_duplicate_decorator_flagged(self):
+        body = """
+@trace
+@trace
+def run_job(name: str) -> str:
+    \"\"\"Run a job.\"\"\"
+    return name
+"""
+        flagged = self._flagged(body, "DEC101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+        self.assertEqual(flagged[0].line, 2)
+
+    def test_distinct_decorators_not_flagged(self):
+        body = """
+@trace
+@retry
+def run_job(name: str) -> str:
+    \"\"\"Run a job.\"\"\"
+    return name
+"""
+        self.assertEqual(self._flagged(body, "DEC101"), [])
+
+    def test_decorator_call_and_bare_form_not_duplicate(self):
+        body = """
+@trace
+@trace()
+def run_job(name: str) -> str:
+    \"\"\"Run a job.\"\"\"
+    return name
+"""
+        self.assertEqual(self._flagged(body, "DEC101"), [])
+
+    def test_duplicate_decorator_on_class_flagged(self):
+        body = """
+@register
+@register
+class Widget:
+    \"\"\"A widget.\"\"\"
+"""
+        flagged = self._flagged(body, "DEC101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 2)
+
+    def test_property_with_extra_parameter_flagged(self):
+        body = """
+class Invoice:
+    \"\"\"An invoice.\"\"\"
+
+    @property
+    def total(self, tax: float) -> float:
+        \"\"\"Total with tax.\"\"\"
+        return self.base + tax
+"""
+        flagged = self._flagged(body, "DEC102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 5)
+
+    def test_plain_property_not_flagged(self):
+        body = """
+class Invoice:
+    \"\"\"An invoice.\"\"\"
+
+    @property
+    def total(self) -> float:
+        \"\"\"Total.\"\"\"
+        return self.base
+"""
+        self.assertEqual(self._flagged(body, "DEC102"), [])
+
+    def test_property_setter_not_flagged(self):
+        body = """
+class Invoice:
+    \"\"\"An invoice.\"\"\"
+
+    @total.setter
+    def total(self, value: float) -> None:
+        \"\"\"Set the total.\"\"\"
+        self.base = value
+"""
+        self.assertEqual(self._flagged(body, "DEC102"), [])
+
+    def test_property_with_varargs_flagged(self):
+        body = """
+class Invoice:
+    \"\"\"An invoice.\"\"\"
+
+    @property
+    def total(self, *extras: float) -> float:
+        \"\"\"Total.\"\"\"
+        return self.base + sum(extras)
+"""
+        self.assertEqual(len(self._flagged(body, "DEC102")), 1)
+
+    def test_static_and_class_method_flagged(self):
+        body = """
+class Factory:
+    \"\"\"A factory.\"\"\"
+
+    @staticmethod
+    @classmethod
+    def make(cls: type) -> type:
+        \"\"\"Make one.\"\"\"
+        return cls
+"""
+        flagged = self._flagged(body, "DEC103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 6)
+
+    def test_class_method_alone_not_flagged(self):
+        body = """
+class Factory:
+    \"\"\"A factory.\"\"\"
+
+    @classmethod
+    def make(cls: type) -> type:
+        \"\"\"Make one.\"\"\"
+        return cls
+"""
+        self.assertEqual(self._flagged(body, "DEC103"), [])
+
+    def test_property_with_staticmethod_flagged(self):
+        body = """
+class Settings:
+    \"\"\"Settings.\"\"\"
+
+    @property
+    @staticmethod
+    def label() -> str:
+        \"\"\"The label.\"\"\"
+        return "settings"
+"""
+        flagged = self._flagged(body, "DEC104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 6)
+
+    def test_property_with_classmethod_flagged(self):
+        body = """
+class Settings:
+    \"\"\"Settings.\"\"\"
+
+    @classmethod
+    @property
+    def label(cls: type) -> str:
+        \"\"\"The label.\"\"\"
+        return cls.__name__
+"""
+        self.assertEqual(len(self._flagged(body, "DEC104")), 1)
+
+    def test_dataclass_on_function_flagged(self):
+        body = """
+@dataclass
+def build(name: str) -> str:
+    \"\"\"Build a name.\"\"\"
+    return name
+"""
+        flagged = self._flagged(body, "DEC105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].line, 2)
+
+    def test_dataclass_call_on_function_flagged(self):
+        body = """
+@dataclasses.dataclass(frozen=True)
+def build(name: str) -> str:
+    \"\"\"Build a name.\"\"\"
+    return name
+"""
+        self.assertEqual(len(self._flagged(body, "DEC105")), 1)
+
+    def test_dataclass_on_class_not_flagged(self):
+        body = """
+@dataclass
+class Point:
+    \"\"\"A point.\"\"\"
+
+    x: int = 0
+"""
+        self.assertEqual(self._flagged(body, "DEC105"), [])
+
+    def test_clean_code_no_decorator_findings(self):
+        body = """
+@trace
+def run_job(name: str) -> str:
+    \"\"\"Run a job.\"\"\"
+    return name
+"""
+        for rule in ("DEC101", "DEC102", "DEC103", "DEC104", "DEC105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
