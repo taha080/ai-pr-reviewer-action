@@ -334,3 +334,7 @@ Day 36 (12 Dec 2026): Python decorator rules shipped (DEC101–DEC105, 16 new te
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+Built by [Taha Ahsan](https://github.com/taha080).
