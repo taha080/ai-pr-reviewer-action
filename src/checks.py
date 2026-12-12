@@ -4797,6 +4797,128 @@ def _check_context_managers(
     return findings
 
 
+def _check_decorators(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python decorator rules DEC101–DEC105 (AST-based).
+
+    DEC101 (warning): the same decorator applied twice to one function
+    or class — it runs twice, which is rarely intended. DEC102
+    (warning): a ``@property`` getter that takes parameters beyond
+    ``self`` — attribute access passes no arguments, so it can never
+    be called successfully. DEC103 (warning): ``@staticmethod`` and
+    ``@classmethod`` on the same function — pick one. DEC104
+    (warning): ``@property`` combined with ``@staticmethod`` or
+    ``@classmethod`` — a property is an instance attribute, so the
+    combination does not do what it looks like. DEC105 (warning):
+    ``@dataclass`` applied to a function instead of a class.
+    Best-effort limits: decorator names are matched by their final
+    name only (``@functools.dataclass`` counts as ``dataclass``),
+    DEC101 compares decorators by unparsed text so ``@trace`` and
+    ``@trace()`` are different, DEC102 only recognises the bare
+    ``@property`` name (a ``@name.setter`` takes a value on purpose),
+    and DEC105 recognises ``dataclass`` with or without call
+    parentheses.
+    """
+    findings: list[Finding] = []
+
+    def _decorator_name(expr: ast.expr) -> str:
+        if isinstance(expr, ast.Call):
+            return _decorator_name(expr.func)
+        if isinstance(expr, ast.Name):
+            return expr.id
+        if isinstance(expr, ast.Attribute):
+            return expr.attr
+        return ""
+
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        decorators = node.decorator_list
+        if not decorators:
+            continue
+        names = [_decorator_name(decorator) for decorator in decorators]
+        line = _real(getattr(node, "lineno", 0))
+
+        # DEC101 — same decorator twice.
+        seen: set[str] = set()
+        for decorator in decorators:
+            text = ast.unparse(decorator)
+            if text in seen:
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(decorator, "lineno", 0)),
+                        "warning",
+                        "DEC101",
+                        f"Decorator '@{text}' is applied twice to '{node.name}' — it runs twice.",
+                        "Remove the duplicate decorator, unless running it twice is deliberate.",
+                    )
+                )
+            seen.add(text)
+
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # DEC102 — @property getter with extra parameters.
+            is_bare_property = any(
+                isinstance(decorator, ast.Name) and decorator.id == "property"
+                for decorator in decorators
+            )
+            if is_bare_property:
+                params = (
+                    len(node.args.posonlyargs)
+                    + len(node.args.args)
+                    + len(node.args.kwonlyargs)
+                )
+                if params > 1 or node.args.vararg is not None or node.args.kwarg is not None:
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            line,
+                            "warning",
+                            "DEC102",
+                            f"@property '{node.name}' takes parameters beyond self — attribute access passes no arguments, so it can never be called.",
+                            "Keep only self on a property getter, or make it a regular method.",
+                        )
+                    )
+            # DEC103 — @staticmethod and @classmethod together.
+            if "staticmethod" in names and "classmethod" in names:
+                findings.append(
+                    Finding(
+                        changed.path,
+                        line,
+                        "warning",
+                        "DEC103",
+                        f"'{node.name}' is both @staticmethod and @classmethod — it cannot be both.",
+                        "Keep @classmethod if it needs the class, otherwise keep @staticmethod.",
+                    )
+                )
+            # DEC104 — @property with @staticmethod / @classmethod.
+            if "property" in names and ("staticmethod" in names or "classmethod" in names):
+                other = "staticmethod" if "staticmethod" in names else "classmethod"
+                findings.append(
+                    Finding(
+                        changed.path,
+                        line,
+                        "warning",
+                        "DEC104",
+                        f"@property combined with @{other} on '{node.name}' does not create a class-level property.",
+                        "Use a plain @property for an instance attribute, or a descriptor for a class attribute.",
+                    )
+                )
+            # DEC105 — @dataclass on a function.
+            if "dataclass" in names:
+                findings.append(
+                    Finding(
+                        changed.path,
+                        line,
+                        "warning",
+                        "DEC105",
+                        f"@dataclass is applied to the function '{node.name}' — dataclasses are classes.",
+                        "Move @dataclass onto a class, or remove it from the function.",
+                    )
+                )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -4973,6 +5095,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_files(tree, changed, _real))
     findings.extend(_check_exceptions(tree, changed, _real))
     findings.extend(_check_context_managers(tree, changed, _real))
+    findings.extend(_check_decorators(tree, changed, _real))
     return findings
 
 
