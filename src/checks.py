@@ -4919,6 +4919,153 @@ def _check_decorators(tree: ast.AST, changed: ChangedFile, _real) -> list[Findin
     return findings
 
 
+
+def _check_generators(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python generator / iterator rules GEN101–GEN105 (AST-based).
+
+    GEN101 (info): ``for item in items: yield item`` — a loop whose
+    only job is to re-yield each element; ``yield from items`` says
+    the same thing and also forwards ``send()`` / ``throw()`` /
+    ``close()`` to the inner iterator. GEN102 (warning):
+    ``yield from (item for item in items)`` — an identity generator
+    expression that copies the iterable element for element;
+    ``yield from items`` is direct. GEN103 (info): ``next(iterator)``
+    with no default — it raises ``StopIteration`` when the iterator
+    is exhausted, which inside a generator becomes a ``RuntimeError``
+    (PEP 479); ``next(iterator, None)`` makes the empty case
+    explicit. GEN104 (warning): ``sum([x * 2 for x in items])`` (also
+    ``any`` / ``all`` / ``min`` / ``max``) — building a whole list
+    just to consume it once; a generator expression streams instead.
+    GEN105 (info): ``for item in iter(items):`` — a ``for`` loop
+    already calls ``iter()``, so wrapping the iterable again adds
+    nothing. Best-effort limits: names and expression shapes only,
+    since types cannot be known from a diff fragment, so a
+    same-named local ``next`` / ``sum`` / ``iter`` would be flagged
+    too; GEN101 only recognises a plain ``for`` (not ``async for``,
+    where ``yield from`` is not available) whose body is exactly one
+    ``yield`` of the loop variable, with no ``else`` clause, and it
+    is skipped inside ``async def`` for the same reason; GEN102 only
+    recognises a single-generator identity expression with no
+    conditions; GEN104 only the single-argument form, so
+    ``min([a], [b])`` comparing two lists is left alone; GEN105 only
+    the one-argument ``iter()``, so the two-argument sentinel form
+    ``iter(callable, sentinel)`` is left alone.
+    """
+    findings: list[Finding] = []
+
+    # GEN101 needs to know whether the loop sits inside an async def,
+    # where yield from is a syntax error, so walk with that context.
+    stack: list[tuple[ast.AST, bool]] = [(tree, False)]
+    while stack:
+        node, in_async = stack.pop()
+        if isinstance(node, ast.AsyncFunctionDef):
+            in_async = True
+        elif isinstance(node, ast.FunctionDef):
+            in_async = False
+        if (
+            isinstance(node, ast.For)
+            and not in_async
+            and not node.orelse
+            and len(node.body) == 1
+            and isinstance(node.target, ast.Name)
+        ):
+            stmt = node.body[0]
+            if (
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Yield)
+                and isinstance(stmt.value.value, ast.Name)
+                and stmt.value.value.id == node.target.id
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "info",
+                        "GEN101",
+                        "Loop that only yields each element can be a single yield from.",
+                        "Replace the for loop with 'yield from <iterable>' — it also forwards send() and close().",
+                    )
+                )
+        for child in ast.iter_child_nodes(node):
+            stack.append((child, in_async))
+
+    for node in ast.walk(tree):
+        # GEN102 — yield from an identity generator expression.
+        if isinstance(node, ast.YieldFrom) and isinstance(
+            node.value, ast.GeneratorExp
+        ):
+            genexp = node.value
+            if len(genexp.generators) == 1:
+                gen = genexp.generators[0]
+                if (
+                    not gen.ifs
+                    and not gen.is_async
+                    and isinstance(gen.target, ast.Name)
+                    and isinstance(genexp.elt, ast.Name)
+                    and genexp.elt.id == gen.target.id
+                ):
+                    findings.append(
+                        Finding(
+                            changed.path,
+                            _real(getattr(node, "lineno", 0)),
+                            "warning",
+                            "GEN102",
+                            "yield from an identity generator expression copies the iterable element for element.",
+                            "Yield from the iterable directly: 'yield from items'.",
+                        )
+                    )
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            # GEN103 — next(iterator) with no default.
+            if node.func.id == "next" and len(node.args) == 1 and not node.keywords:
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "info",
+                        "GEN103",
+                        "next() with no default raises StopIteration when the iterator is exhausted.",
+                        "Pass a default such as next(iterator, None) so the empty case is explicit.",
+                    )
+                )
+            # GEN104 — sum/any/all/min/max over a list comprehension.
+            if (
+                node.func.id in ("sum", "any", "all", "min", "max")
+                and len(node.args) == 1
+                and isinstance(node.args[0], ast.ListComp)
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "GEN104",
+                        f"{node.func.id}() over a list comprehension builds a whole list just to consume it once.",
+                        "Use a generator expression instead — drop the square brackets so values stream.",
+                    )
+                )
+        # GEN105 — for item in iter(items):
+        if isinstance(node, ast.For) and isinstance(node.iter, ast.Call):
+            call = node.iter
+            if (
+                isinstance(call.func, ast.Name)
+                and call.func.id == "iter"
+                and len(call.args) == 1
+                and not call.keywords
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "info",
+                        "GEN105",
+                        "for loop over iter(...) — the loop already calls iter() itself.",
+                        "Iterate the value directly: 'for item in items:'.",
+                    )
+                )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -5096,6 +5243,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_exceptions(tree, changed, _real))
     findings.extend(_check_context_managers(tree, changed, _real))
     findings.extend(_check_decorators(tree, changed, _real))
+    findings.extend(_check_generators(tree, changed, _real))
     return findings
 
 
