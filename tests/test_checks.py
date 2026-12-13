@@ -5895,6 +5895,154 @@ def run_job(name: str) -> str:
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestGeneratorRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        lines = body.strip("\n").split("\n")
+        diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        diff += f"@@ -1,0 +1,{len(lines)} @@\n"
+        diff += "\n".join("+" + line for line in lines) + "\n"
+        findings = review_files(parse_unified_diff(diff))
+        return [f for f in findings if f.rule == rule]
+
+    def test_for_yield_loop_flagged(self):
+        body = """
+def stream(items):
+    for item in items:
+        yield item
+"""
+        flagged = self._flagged(body, "GEN101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 2)
+
+    def test_yield_from_not_flagged(self):
+        body = """
+def stream(items):
+    yield from items
+"""
+        self.assertEqual(self._flagged(body, "GEN101"), [])
+
+    def test_yield_transformed_value_not_flagged(self):
+        body = """
+def stream(items):
+    for item in items:
+        yield item.upper()
+"""
+        self.assertEqual(self._flagged(body, "GEN101"), [])
+
+    def test_for_yield_with_extra_statement_not_flagged(self):
+        body = """
+def stream(items):
+    for item in items:
+        print(item)
+        yield item
+"""
+        self.assertEqual(self._flagged(body, "GEN101"), [])
+
+    def test_for_yield_in_async_def_not_flagged(self):
+        body = """
+async def stream(items):
+    for item in items:
+        yield item
+"""
+        self.assertEqual(self._flagged(body, "GEN101"), [])
+
+    def test_yield_from_identity_generator_flagged(self):
+        body = """
+def stream(items):
+    yield from (item for item in items)
+"""
+        flagged = self._flagged(body, "GEN102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_yield_from_transformed_generator_not_flagged(self):
+        body = """
+def stream(items):
+    yield from (item.upper() for item in items)
+"""
+        self.assertEqual(self._flagged(body, "GEN102"), [])
+
+    def test_yield_from_filtered_generator_not_flagged(self):
+        body = """
+def stream(items):
+    yield from (item for item in items if item)
+"""
+        self.assertEqual(self._flagged(body, "GEN102"), [])
+
+    def test_next_without_default_flagged(self):
+        body = """
+def first(iterator):
+    return next(iterator)
+"""
+        flagged = self._flagged(body, "GEN103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_next_with_default_not_flagged(self):
+        body = """
+def first(iterator):
+    return next(iterator, None)
+"""
+        self.assertEqual(self._flagged(body, "GEN103"), [])
+
+    def test_sum_over_list_comprehension_flagged(self):
+        body = """
+def total(prices):
+    return sum([price * 2 for price in prices])
+"""
+        flagged = self._flagged(body, "GEN104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_any_over_list_comprehension_flagged(self):
+        body = """
+def ready(flags):
+    return any([flag for flag in flags])
+"""
+        self.assertEqual(len(self._flagged(body, "GEN104")), 1)
+
+    def test_sum_over_generator_expression_not_flagged(self):
+        body = """
+def total(prices):
+    return sum(price * 2 for price in prices)
+"""
+        self.assertEqual(self._flagged(body, "GEN104"), [])
+
+    def test_min_comparing_two_lists_not_flagged(self):
+        body = """
+def smaller(first, second):
+    return min([value for value in first], [value for value in second])
+"""
+        self.assertEqual(self._flagged(body, "GEN104"), [])
+
+    def test_for_over_iter_flagged(self):
+        body = """
+def show(items):
+    for item in iter(items):
+        print(item)
+"""
+        flagged = self._flagged(body, "GEN105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_for_over_value_directly_not_flagged(self):
+        body = """
+def show(items):
+    for item in items:
+        print(item)
+"""
+        self.assertEqual(self._flagged(body, "GEN105"), [])
+
+    def test_iter_with_sentinel_not_flagged(self):
+        body = """
+def show(read_chunk):
+    for chunk in iter(read_chunk, b""):
+        print(chunk)
+"""
+        self.assertEqual(self._flagged(body, "GEN105"), [])
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
