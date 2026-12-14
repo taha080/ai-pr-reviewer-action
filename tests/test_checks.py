@@ -6043,6 +6043,148 @@ def show(read_chunk):
         self.assertEqual(self._flagged(body, "GEN105"), [])
 
 
+class TestSortingRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        lines = body.strip("\n").split("\n")
+        diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        diff += f"@@ -1,0 +1,{len(lines)} @@\n"
+        diff += "\n".join("+" + line for line in lines) + "\n"
+        findings = review_files(parse_unified_diff(diff))
+        return [f for f in findings if f.rule == rule]
+
+    def test_sort_then_reverse_flagged(self):
+        body = """
+def ranked(names):
+    names.sort()
+    names.reverse()
+    return names
+"""
+        flagged = self._flagged(body, "SRT101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_sort_reverse_true_not_flagged(self):
+        body = """
+def ranked(names):
+    names.sort(reverse=True)
+    return names
+"""
+        self.assertEqual(self._flagged(body, "SRT101"), [])
+
+    def test_sort_then_reverse_other_receiver_not_flagged(self):
+        body = """
+def ranked(names, scores):
+    names.sort()
+    scores.reverse()
+    return names
+"""
+        self.assertEqual(self._flagged(body, "SRT101"), [])
+
+    def test_sort_reverse_true_then_reverse_not_flagged(self):
+        body = """
+def ranked(names):
+    names.sort(reverse=True)
+    names.reverse()
+    return names
+"""
+        self.assertEqual(self._flagged(body, "SRT101"), [])
+
+    def test_double_sorted_flagged(self):
+        body = """
+def ranked(names):
+    return sorted(sorted(names))
+"""
+        flagged = self._flagged(body, "SRT102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_single_sorted_not_flagged(self):
+        body = """
+def ranked(names):
+    return sorted(names)
+"""
+        self.assertEqual(self._flagged(body, "SRT102"), [])
+
+    def test_list_reversed_sorted_flagged(self):
+        body = """
+def ranked(names):
+    return list(reversed(sorted(names)))
+"""
+        flagged = self._flagged(body, "SRT103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_bare_reversed_sorted_not_flagged(self):
+        body = """
+def ranked(names):
+    return reversed(sorted(names))
+"""
+        self.assertEqual(self._flagged(body, "SRT103"), [])
+
+    def test_sorted_reverse_true_not_flagged_srt103(self):
+        body = """
+def ranked(names):
+    return sorted(names, reverse=True)
+"""
+        self.assertEqual(self._flagged(body, "SRT103"), [])
+
+    def test_identity_key_flagged(self):
+        body = """
+def ranked(names):
+    return sorted(names, key=lambda name: name)
+"""
+        flagged = self._flagged(body, "SRT104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_identity_key_on_sort_method_flagged(self):
+        body = """
+def ranked(names):
+    names.sort(key=lambda name: name)
+    return names
+"""
+        self.assertEqual(len(self._flagged(body, "SRT104")), 1)
+
+    def test_real_key_not_flagged(self):
+        body = """
+def ranked(names):
+    return sorted(names, key=lambda name: name.lower())
+"""
+        self.assertEqual(self._flagged(body, "SRT104"), [])
+
+    def test_sorted_reversed_slice_flagged(self):
+        body = """
+def ranked(names):
+    return sorted(names)[::-1]
+"""
+        flagged = self._flagged(body, "SRT105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_sorted_plain_slice_not_flagged(self):
+        body = """
+def ranked(names):
+    return sorted(names)[:3]
+"""
+        self.assertEqual(self._flagged(body, "SRT105"), [])
+
+    def test_plain_reversed_slice_not_flagged(self):
+        body = """
+def ranked(names):
+    return names[::-1]
+"""
+        self.assertEqual(self._flagged(body, "SRT105"), [])
+
+    def test_clean_descending_sort_flags_nothing(self):
+        body = """
+def ranked(names):
+    return sorted(names, reverse=True)
+"""
+        for rule in ("SRT101", "SRT102", "SRT103", "SRT104", "SRT105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 class TestIgnoreRules(unittest.TestCase):
     IGNORE_DIFF = """diff --git a/x.py b/x.py
 --- a/x.py
