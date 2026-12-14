@@ -5066,6 +5066,170 @@ def _check_generators(tree: ast.AST, changed: ChangedFile, _real) -> list[Findin
     return findings
 
 
+def _check_sorting(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python sorting rules SRT101–SRT105 (AST-based).
+
+    SRT101 (info): ``items.sort()`` immediately followed by
+    ``items.reverse()`` — two passes to get descending order;
+    ``items.sort(reverse=True)`` does it in one. SRT102 (warning):
+    ``sorted(sorted(items))`` — sorting an already sorted list again
+    changes nothing. SRT103 (warning):
+    ``list(reversed(sorted(items)))`` — building the ascending list
+    just to reverse it; ``sorted(items, reverse=True)`` is direct.
+    SRT104 (info): ``sorted(items, key=lambda item: item)`` (also
+    ``items.sort(key=...)``) — an identity key function that returns
+    each element unchanged, so the key can be dropped. SRT105
+    (warning): ``sorted(items)[::-1]`` — sorting ascending then
+    slicing the whole list backwards; ``sorted(items,
+    reverse=True)`` says it directly. Best-effort limits: names and
+    expression shapes only, since types cannot be known from a diff
+    fragment, so a same-named local ``sorted`` would be flagged too;
+    SRT101 only recognises consecutive expression statements on the
+    same receiver text, with no ``reverse=True`` on the sort and no
+    arguments on the reverse; SRT103 only the ``list(reversed(...))``
+    form, since a bare ``reversed(sorted(...))`` iterator is a
+    legitimate lazy shape; SRT104 only a one-parameter lambda whose
+    body is exactly that parameter; SRT105 only the exact ``[::-1]``
+    slice on a bare ``sorted(...)`` call.
+    """
+    findings: list[Finding] = []
+
+    def _is_sorted_call(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "sorted"
+            and bool(node.args)
+        )
+
+    # SRT101 — sort() immediately followed by reverse() on same receiver.
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        for first, second in zip(body, body[1:]):
+            if not (isinstance(first, ast.Expr) and isinstance(second, ast.Expr)):
+                continue
+            sort_call, reverse_call = first.value, second.value
+            if not (isinstance(sort_call, ast.Call) and isinstance(reverse_call, ast.Call)):
+                continue
+            if not (
+                isinstance(sort_call.func, ast.Attribute)
+                and sort_call.func.attr == "sort"
+                and isinstance(reverse_call.func, ast.Attribute)
+                and reverse_call.func.attr == "reverse"
+                and not reverse_call.args
+                and not reverse_call.keywords
+            ):
+                continue
+            if ast.unparse(sort_call.func.value) != ast.unparse(reverse_call.func.value):
+                continue
+            reverse_kw = [kw for kw in sort_call.keywords if kw.arg == "reverse"]
+            if reverse_kw and not (
+                isinstance(reverse_kw[0].value, ast.Constant)
+                and reverse_kw[0].value.value is False
+            ):
+                continue
+            findings.append(
+                Finding(
+                    changed.path,
+                    _real(getattr(second, "lineno", 0)),
+                    "info",
+                    "SRT101",
+                    "sort() followed immediately by reverse() takes two passes to get descending order.",
+                    "Use sort(reverse=True) to sort descending in one pass.",
+                )
+            )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            # SRT102 — sorted(sorted(...))
+            if _is_sorted_call(node) and _is_sorted_call(node.args[0]):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "SRT102",
+                        "sorted() of an already sorted list changes nothing.",
+                        "Drop the outer sorted() call.",
+                    )
+                )
+            # SRT103 — list(reversed(sorted(...)))
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "list"
+                and len(node.args) == 1
+                and isinstance(node.args[0], ast.Call)
+                and isinstance(node.args[0].func, ast.Name)
+                and node.args[0].func.id == "reversed"
+                and len(node.args[0].args) == 1
+                and _is_sorted_call(node.args[0].args[0])
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "SRT103",
+                        "list(reversed(sorted(...))) builds the ascending list just to reverse it.",
+                        "Use sorted(items, reverse=True) to sort descending directly.",
+                    )
+                )
+            # SRT104 — identity key lambda on sorted() / .sort()
+            is_sort = _is_sorted_call(node) or (
+                isinstance(node.func, ast.Attribute) and node.func.attr == "sort"
+            )
+            if is_sort:
+                for kw in node.keywords:
+                    if kw.arg != "key" or not isinstance(kw.value, ast.Lambda):
+                        continue
+                    lam = kw.value
+                    params = lam.args.posonlyargs + lam.args.args
+                    if (
+                        len(params) == 1
+                        and not lam.args.kwonlyargs
+                        and lam.args.vararg is None
+                        and lam.args.kwarg is None
+                        and isinstance(lam.body, ast.Name)
+                        and lam.body.id == params[0].arg
+                    ):
+                        findings.append(
+                            Finding(
+                                changed.path,
+                                _real(getattr(node, "lineno", 0)),
+                                "info",
+                                "SRT104",
+                                "Identity key lambda returns each element unchanged, so sorting by it is plain sorting.",
+                                "Drop the key= argument.",
+                            )
+                        )
+        # SRT105 — sorted(...)[::-1]
+        if isinstance(node, ast.Subscript) and _is_sorted_call(node.value):
+            sl = node.slice
+            if (
+                isinstance(sl, ast.Slice)
+                and sl.lower is None
+                and sl.upper is None
+                and isinstance(sl.step, ast.UnaryOp)
+                and isinstance(sl.step.op, ast.USub)
+                and isinstance(sl.step.operand, ast.Constant)
+                and sl.step.operand.value == 1
+            ):
+                findings.append(
+                    Finding(
+                        changed.path,
+                        _real(getattr(node, "lineno", 0)),
+                        "warning",
+                        "SRT105",
+                        "sorted(...)[::-1] sorts ascending then reverses the whole list.",
+                        "Use sorted(items, reverse=True) to sort descending directly.",
+                    )
+                )
+
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -5244,6 +5408,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_context_managers(tree, changed, _real))
     findings.extend(_check_decorators(tree, changed, _real))
     findings.extend(_check_generators(tree, changed, _real))
+    findings.extend(_check_sorting(tree, changed, _real))
     return findings
 
 
