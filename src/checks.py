@@ -5230,6 +5230,102 @@ def _check_sorting(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
     return findings
 
 
+def _check_slicing(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python slicing rules SLC101–SLC105 (AST-based).
+
+    SLC101 (info): ``items[:len(items)]`` / ``items[0:len(items)]`` —
+    spelling out the full length as the stop bound; ``items[:]`` is
+    the plain full copy. SLC102 (warning): ``items[::-1][::-1]`` —
+    reversing twice cancels out and just copies the original order.
+    SLC103 (warning): ``items[:][:]`` — copying a fresh copy again
+    changes nothing. SLC104 (warning): a ``-0`` slice bound such as
+    ``items[-0:]`` — ``-0`` is ``0``, so this is the whole sequence,
+    not "from the end" (and ``items[:-0]`` is empty). SLC105 (info):
+    an explicit step of ``1`` such as ``items[::1]`` — step 1 is the
+    default and can be dropped. Best-effort limits: expression shapes
+    only, since types cannot be known from a diff fragment; SLC101
+    only when the ``len(...)`` argument matches the sliced expression
+    text and the start is absent or ``0`` with no step; SLC102 only
+    the exact ``[::-1]`` slice applied twice; SLC103 only the exact
+    ``[:]`` slice applied twice; SLC104 only a unary-minus ``0``
+    constant as a bound; SLC105 only a constant step of exactly
+    ``1``.
+    """
+    findings: list[Finding] = []
+
+    def _is_zero(node) -> bool:
+        return isinstance(node, ast.Constant) and node.value == 0 and not isinstance(node.value, bool)
+
+    def _is_full_copy(node) -> bool:
+        return (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.slice, ast.Slice)
+            and node.slice.lower is None
+            and node.slice.upper is None
+            and node.slice.step is None
+        )
+
+    def _is_reverse_slice(node) -> bool:
+        if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)):
+            return False
+        sl = node.slice
+        return (
+            sl.lower is None
+            and sl.upper is None
+            and isinstance(sl.step, ast.UnaryOp)
+            and isinstance(sl.step.op, ast.USub)
+            and isinstance(sl.step.operand, ast.Constant)
+            and sl.step.operand.value == 1
+        )
+
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)):
+            continue
+        sl = node.slice
+        line = _real(getattr(node, "lineno", 0))
+        # SLC101 — [:len(x)] / [0:len(x)] on the same expression.
+        if (
+            sl.step is None
+            and (sl.lower is None or _is_zero(sl.lower))
+            and isinstance(sl.upper, ast.Call)
+            and isinstance(sl.upper.func, ast.Name)
+            and sl.upper.func.id == "len"
+            and len(sl.upper.args) == 1
+            and not sl.upper.keywords
+            and ast.unparse(sl.upper.args[0]) == ast.unparse(node.value)
+        ):
+            findings.append(Finding(changed.path, line, "info", "SLC101",
+                "Slice stop is len() of the same sequence, so this is a full copy spelled out the long way.",
+                "Use items[:] for a full copy."))
+        # SLC102 — [::-1][::-1]
+        if _is_reverse_slice(node) and _is_reverse_slice(node.value):
+            findings.append(Finding(changed.path, line, "warning", "SLC102",
+                "Reversing a reversed slice cancels out and copies the original order.",
+                "Drop both [::-1] slices (use items[:] if a copy is needed)."))
+        # SLC103 — [:][:]
+        if _is_full_copy(node) and _is_full_copy(node.value):
+            findings.append(Finding(changed.path, line, "warning", "SLC103",
+                "Copying a fresh [:] copy again changes nothing.",
+                "Keep a single [:] copy."))
+        # SLC104 — -0 bound
+        for bound in (sl.lower, sl.upper):
+            if (
+                isinstance(bound, ast.UnaryOp)
+                and isinstance(bound.op, ast.USub)
+                and _is_zero(bound.operand)
+            ):
+                findings.append(Finding(changed.path, line, "warning", "SLC104",
+                    "A -0 slice bound is just 0, not an offset from the end.",
+                    "Write 0 if the start is meant, or a real negative offset such as -1."))
+                break
+        # SLC105 — explicit step 1
+        if isinstance(sl.step, ast.Constant) and sl.step.value == 1 and not isinstance(sl.step.value, bool):
+            findings.append(Finding(changed.path, line, "info", "SLC105",
+                "An explicit slice step of 1 is the default.",
+                "Drop the :1 step."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -5409,6 +5505,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_decorators(tree, changed, _real))
     findings.extend(_check_generators(tree, changed, _real))
     findings.extend(_check_sorting(tree, changed, _real))
+    findings.extend(_check_slicing(tree, changed, _real))
     return findings
 
 
