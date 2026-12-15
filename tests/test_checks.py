@@ -6244,5 +6244,92 @@ class TestReport(unittest.TestCase):
         self.assertIn("#7", body)
 
 
+
+class TestSlicingRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        lines = body.strip("\n").split("\n")
+        diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        diff += f"@@ -1,0 +1,{len(lines)} @@\n"
+        diff += "\n".join("+" + line for line in lines) + "\n"
+        findings = review_files(parse_unified_diff(diff))
+        return [f for f in findings if f.rule == rule]
+
+    def test_len_stop_flagged(self):
+        body = "def copied(items):\n    return items[:len(items)]\n"
+        flagged = self._flagged(body, "SLC101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 2)
+
+    def test_zero_len_stop_flagged(self):
+        body = "def copied(items):\n    return items[0:len(items)]\n"
+        self.assertEqual(len(self._flagged(body, "SLC101")), 1)
+
+    def test_len_other_sequence_not_flagged(self):
+        body = "def copied(items, other):\n    return items[:len(other)]\n"
+        self.assertEqual(self._flagged(body, "SLC101"), [])
+
+    def test_plain_full_copy_not_flagged(self):
+        body = "def copied(items):\n    return items[:]\n"
+        self.assertEqual(self._flagged(body, "SLC101"), [])
+
+    def test_double_reverse_flagged(self):
+        body = "def copied(items):\n    return items[::-1][::-1]\n"
+        flagged = self._flagged(body, "SLC102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_single_reverse_not_flagged(self):
+        body = "def copied(items):\n    return items[::-1]\n"
+        self.assertEqual(self._flagged(body, "SLC102"), [])
+
+    def test_double_copy_flagged(self):
+        body = "def copied(items):\n    return items[:][:]\n"
+        flagged = self._flagged(body, "SLC103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_single_copy_not_flagged_slc103(self):
+        body = "def copied(items):\n    return items[:]\n"
+        self.assertEqual(self._flagged(body, "SLC103"), [])
+
+    def test_negative_zero_start_flagged(self):
+        body = "def copied(items):\n    return items[-0:]\n"
+        flagged = self._flagged(body, "SLC104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_negative_zero_stop_flagged(self):
+        body = "def copied(items):\n    return items[:-0]\n"
+        self.assertEqual(len(self._flagged(body, "SLC104")), 1)
+
+    def test_negative_one_not_flagged(self):
+        body = "def copied(items):\n    return items[-1:]\n"
+        self.assertEqual(self._flagged(body, "SLC104"), [])
+
+    def test_step_one_flagged(self):
+        body = "def copied(items):\n    return items[::1]\n"
+        flagged = self._flagged(body, "SLC105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_bounded_step_one_flagged(self):
+        body = "def copied(items):\n    return items[1:5:1]\n"
+        self.assertEqual(len(self._flagged(body, "SLC105")), 1)
+
+    def test_step_two_not_flagged(self):
+        body = "def copied(items):\n    return items[::2]\n"
+        self.assertEqual(self._flagged(body, "SLC105"), [])
+
+    def test_no_step_not_flagged(self):
+        body = "def copied(items):\n    return items[1:5]\n"
+        self.assertEqual(self._flagged(body, "SLC105"), [])
+
+    def test_index_not_flagged(self):
+        body = "def first(items):\n    return items[0]\n"
+        for rule in ("SLC101", "SLC102", "SLC103", "SLC104", "SLC105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
