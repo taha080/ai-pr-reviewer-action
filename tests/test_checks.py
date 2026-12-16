@@ -6331,5 +6331,103 @@ class TestSlicingRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestIndexingRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        lines = body.strip("\n").split("\n")
+        diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        diff += f"@@ -1,0 +1,{len(lines)} @@\n"
+        diff += "\n".join("+" + line for line in lines) + "\n"
+        findings = review_files(parse_unified_diff(diff))
+        return [f for f in findings if f.rule == rule]
+
+    def test_len_minus_one_flagged(self):
+        body = "def last(items):\n    return items[len(items) - 1]\n"
+        flagged = self._flagged(body, "IDX101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 2)
+
+    def test_len_other_sequence_not_flagged(self):
+        body = "def pick(items, other):\n    return items[len(other) - 1]\n"
+        self.assertEqual(self._flagged(body, "IDX101"), [])
+
+    def test_len_minus_two_not_flagged(self):
+        body = "def pick(items):\n    return items[len(items) - 2]\n"
+        self.assertEqual(self._flagged(body, "IDX101"), [])
+
+    def test_negative_one_not_flagged_idx101(self):
+        body = "def last(items):\n    return items[-1]\n"
+        self.assertEqual(self._flagged(body, "IDX101"), [])
+
+    def test_negative_zero_index_flagged(self):
+        body = "def first(items):\n    return items[-0]\n"
+        flagged = self._flagged(body, "IDX102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_zero_index_not_flagged(self):
+        body = "def first(items):\n    return items[0]\n"
+        self.assertEqual(self._flagged(body, "IDX102"), [])
+
+    def test_negative_one_not_flagged_idx102(self):
+        body = "def last(items):\n    return items[-1]\n"
+        self.assertEqual(self._flagged(body, "IDX102"), [])
+
+    def test_list_literal_index_flagged(self):
+        body = "def pick(first, second):\n    return [first, second][0]\n"
+        flagged = self._flagged(body, "IDX103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_list_literal_negative_index_flagged(self):
+        body = "def pick(first, second):\n    return [first, second][-1]\n"
+        self.assertEqual(len(self._flagged(body, "IDX103")), 1)
+
+    def test_list_literal_out_of_range_not_flagged(self):
+        body = "def pick(first, second):\n    return [first, second][5]\n"
+        self.assertEqual(self._flagged(body, "IDX103"), [])
+
+    def test_variable_index_into_literal_not_flagged(self):
+        body = "def pick(first, second, pos):\n    return [first, second][pos]\n"
+        self.assertEqual(self._flagged(body, "IDX103"), [])
+
+    def test_slice_then_index_flagged(self):
+        body = "def first(items):\n    return items[:1][0]\n"
+        flagged = self._flagged(body, "IDX104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_zero_one_slice_then_index_flagged(self):
+        body = "def first(items):\n    return items[0:1][0]\n"
+        self.assertEqual(len(self._flagged(body, "IDX104")), 1)
+
+    def test_wider_slice_then_index_not_flagged(self):
+        body = "def first(items):\n    return items[:3][0]\n"
+        self.assertEqual(self._flagged(body, "IDX104"), [])
+
+    def test_index_as_test_flagged(self):
+        body = "def found(items, value):\n    if items.index(value):\n        return True\n    return False\n"
+        flagged = self._flagged(body, "IDX105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_not_index_as_test_flagged(self):
+        body = "def missing(items, value):\n    if not items.index(value):\n        return True\n    return False\n"
+        self.assertEqual(len(self._flagged(body, "IDX105")), 1)
+
+    def test_membership_test_not_flagged(self):
+        body = "def found(items, value):\n    return value in items\n"
+        self.assertEqual(self._flagged(body, "IDX105"), [])
+
+    def test_index_value_used_not_flagged(self):
+        body = "def position(items, value):\n    return items.index(value)\n"
+        self.assertEqual(self._flagged(body, "IDX105"), [])
+
+    def test_clean_indexing_flags_nothing(self):
+        body = "def ends(items):\n    return items[0], items[-1]\n"
+        for rule in ("IDX101", "IDX102", "IDX103", "IDX104", "IDX105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
