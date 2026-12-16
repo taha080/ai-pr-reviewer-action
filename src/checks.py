@@ -5326,6 +5326,94 @@ def _check_slicing(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
     return findings
 
 
+def _check_indexing(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python indexing rules IDX101–IDX105 (AST-based).
+
+    IDX101 (info): ``items[len(items) - 1]`` — spelling out the last
+    position; ``items[-1]`` says it directly. IDX102 (warning):
+    ``items[-0]`` — ``-0`` is ``0``, so this is the first element, not
+    an offset from the end. IDX103 (info): a constant index into a
+    list literal such as ``[first, second][0]`` — the element can be
+    used directly. IDX104 (warning): ``items[:1][0]`` — slicing out
+    a one-item list only to index it again; ``items[0]`` is direct
+    (and both raise on an empty sequence). IDX105 (warning):
+    ``if items.index(value):`` — ``.index()`` returns ``0`` for the
+    first element, which is falsy, and raises ``ValueError`` when the
+    value is absent, so it can never be a plain truthiness test; use
+    ``value in items``. Best-effort limits: expression shapes only,
+    since types cannot be known from a diff fragment; IDX101 only
+    when the ``len(...)`` argument matches the indexed expression
+    text and exactly ``1`` is subtracted; IDX102 only a unary-minus
+    ``0`` constant as the index; IDX103 only a constant integer index
+    within range of a list literal (tuple literals are TUP105);
+    IDX104 only an exact ``[:1]`` / ``[0:1]`` slice indexed with
+    ``0``; IDX105 only an ``.index(...)`` call used directly as an
+    ``if`` / ``while`` / conditional-expression test, optionally
+    under ``not``.
+    """
+    findings: list[Finding] = []
+
+    def _const_int(node) -> int | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) \
+                and not isinstance(node.value, bool):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            inner = _const_int(node.operand)
+            return -inner if inner is not None else None
+        return None
+
+    for node in ast.walk(tree):
+        # IDX105 — .index(...) as a truthiness test.
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)):
+            test = node.test
+            if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                test = test.operand
+            if isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute) \
+                    and test.func.attr == "index":
+                findings.append(Finding(
+                    changed.path, _real(getattr(node, "lineno", 0)), "warning", "IDX105",
+                    ".index() as a test is falsy for the first element (index 0) and raises ValueError when the value is absent.",
+                    "Test membership with 'value in items' instead."))
+        if not isinstance(node, ast.Subscript):
+            continue
+        line = _real(getattr(node, "lineno", 0))
+        index = node.slice
+        # IDX101 — items[len(items) - 1]
+        if isinstance(index, ast.BinOp) and isinstance(index.op, ast.Sub) \
+                and isinstance(index.left, ast.Call) \
+                and isinstance(index.left.func, ast.Name) \
+                and index.left.func.id == "len" \
+                and len(index.left.args) == 1 and not index.left.keywords \
+                and ast.unparse(index.left.args[0]) == ast.unparse(node.value) \
+                and _const_int(index.right) == 1:
+            findings.append(Finding(changed.path, line, "info", "IDX101",
+                "Indexing with len(items) - 1 spells out the last element the long way.",
+                "Use items[-1] for the last element."))
+        # IDX102 — items[-0]
+        if isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub) \
+                and _const_int(index.operand) == 0:
+            findings.append(Finding(changed.path, line, "warning", "IDX102",
+                "A -0 index is just 0, the first element, not an offset from the end.",
+                "Write items[0] if the first element is meant, or items[-1] for the last."))
+        # IDX103 — [first, second][0]
+        const = _const_int(index)
+        if const is not None and isinstance(node.value, ast.List) \
+                and -len(node.value.elts) <= const < len(node.value.elts):
+            findings.append(Finding(changed.path, line, "info", "IDX103",
+                "A constant index into a list literal picks an element that is already written out.",
+                "Use the element directly instead of building a list to index it."))
+        # IDX104 — items[:1][0] / items[0:1][0]
+        if const == 0 and isinstance(node.value, ast.Subscript) \
+                and isinstance(node.value.slice, ast.Slice):
+            sl = node.value.slice
+            if sl.step is None and _const_int(sl.upper) == 1 \
+                    and (sl.lower is None or _const_int(sl.lower) == 0):
+                findings.append(Finding(changed.path, line, "warning", "IDX104",
+                    "Slicing out a one-item list only to index it again hides the direct access.",
+                    "Use items[0] directly."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -5506,6 +5594,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_generators(tree, changed, _real))
     findings.extend(_check_sorting(tree, changed, _real))
     findings.extend(_check_slicing(tree, changed, _real))
+    findings.extend(_check_indexing(tree, changed, _real))
     return findings
 
 
