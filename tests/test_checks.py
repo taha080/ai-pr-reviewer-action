@@ -6429,5 +6429,96 @@ class TestIndexingRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestRangeRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        lines = body.strip("\n").split("\n")
+        diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        diff += f"@@ -1,0 +1,{len(lines)} @@\n"
+        diff += "\n".join("+" + line for line in lines) + "\n"
+        findings = review_files(parse_unified_diff(diff))
+        return [f for f in findings if f.rule == rule]
+
+    def test_explicit_zero_start_flagged(self):
+        body = "def positions(stop):\n    return range(0, stop)\n"
+        flagged = self._flagged(body, "RNG101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 2)
+
+    def test_plain_range_not_flagged_rng101(self):
+        body = "def positions(stop):\n    return range(stop)\n"
+        self.assertEqual(self._flagged(body, "RNG101"), [])
+
+    def test_nonzero_start_not_flagged_rng101(self):
+        body = "def positions(stop):\n    return range(1, stop)\n"
+        self.assertEqual(self._flagged(body, "RNG101"), [])
+
+    def test_explicit_step_one_flagged(self):
+        body = "def positions(start, stop):\n    return range(start, stop, 1)\n"
+        flagged = self._flagged(body, "RNG102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_step_two_not_flagged_rng102(self):
+        body = "def positions(start, stop):\n    return range(start, stop, 2)\n"
+        self.assertEqual(self._flagged(body, "RNG102"), [])
+
+    def test_countdown_step_not_flagged_rng102(self):
+        body = "def positions(start, stop):\n    return range(start, stop, -1)\n"
+        self.assertEqual(self._flagged(body, "RNG102"), [])
+
+    def test_equal_bounds_flagged(self):
+        body = "def positions():\n    return range(5, 5)\n"
+        flagged = self._flagged(body, "RNG103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_range_zero_flagged(self):
+        body = "def positions():\n    return range(0)\n"
+        self.assertEqual(len(self._flagged(body, "RNG103")), 1)
+
+    def test_variable_bounds_not_flagged_rng103(self):
+        body = "def positions(start, stop):\n    return range(start, stop)\n"
+        self.assertEqual(self._flagged(body, "RNG103"), [])
+
+    def test_wrong_direction_flagged(self):
+        body = "def positions():\n    return range(10, 0)\n"
+        flagged = self._flagged(body, "RNG104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_negative_step_away_flagged(self):
+        body = "def positions():\n    return range(0, 10, -1)\n"
+        self.assertEqual(len(self._flagged(body, "RNG104")), 1)
+
+    def test_countdown_not_flagged_rng104(self):
+        body = "def positions():\n    return range(10, 0, -1)\n"
+        self.assertEqual(self._flagged(body, "RNG104"), [])
+
+    def test_variable_direction_not_flagged_rng104(self):
+        body = "def positions(start, stop):\n    return range(start, stop, -1)\n"
+        self.assertEqual(self._flagged(body, "RNG104"), [])
+
+    def test_zero_step_flagged(self):
+        body = "def positions(start, stop):\n    return range(start, stop, 0)\n"
+        flagged = self._flagged(body, "RNG105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_nonzero_step_not_flagged_rng105(self):
+        body = "def positions(start, stop):\n    return range(start, stop, 2)\n"
+        self.assertEqual(self._flagged(body, "RNG105"), [])
+
+    def test_keyword_range_not_flagged(self):
+        body = "def positions(stop):\n    return range(stop=stop)\n"
+        for rule in ("RNG101", "RNG102", "RNG103", "RNG104", "RNG105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+    def test_clean_range_flags_nothing(self):
+        body = "def positions(stop):\n    return range(stop)\n"
+        for rule in ("RNG101", "RNG102", "RNG103", "RNG104", "RNG105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
