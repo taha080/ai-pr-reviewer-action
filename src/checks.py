@@ -5414,6 +5414,81 @@ def _check_indexing(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]
     return findings
 
 
+def _check_ranges(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python range rules RNG101–RNG105 (AST-based).
+
+    RNG101 (info): ``range(0, stop)`` — the explicit ``0`` start is
+    the default; ``range(stop)`` says it directly. RNG102 (info):
+    ``range(start, stop, 1)`` — an explicit step of ``1`` is the
+    default. RNG103 (warning): a constant range that is always
+    empty because start equals stop, such as ``range(5, 5)`` or
+    ``range(0)`` — the loop body never runs. RNG104 (warning): a
+    constant range whose step runs away from the stop, such as
+    ``range(10, 0)`` or ``range(0, 10, -1)`` — also always empty.
+    RNG105 (warning): ``range(start, stop, 0)`` — a zero step
+    raises ``ValueError`` as soon as the range is created.
+    Best-effort limits: only the bare ``range(...)`` name with
+    positional arguments and no keywords; RNG101 only the
+    two-argument form (a three-argument call is RNG102's job when
+    the step is ``1``); RNG103/RNG104 only when every argument is a
+    constant integer (optionally negated), so a variable bound is
+    never guessed at; RNG105 only a constant ``0`` step.
+    """
+    findings: list[Finding] = []
+
+    def _const_int(node) -> int | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) \
+                and not isinstance(node.value, bool):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            inner = _const_int(node.operand)
+            return -inner if inner is not None else None
+        return None
+
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "range" and not node.keywords
+                and 1 <= len(node.args) <= 3):
+            continue
+        line = _real(getattr(node, "lineno", 0))
+        values = [_const_int(arg) for arg in node.args]
+        # RNG105 — zero step raises ValueError.
+        if len(values) == 3 and values[2] == 0:
+            findings.append(Finding(changed.path, line, "warning", "RNG105",
+                "range() with a step of 0 raises ValueError immediately.",
+                "Use a non-zero step (1 counts up, -1 counts down)."))
+            continue
+        # RNG101 — range(0, stop)
+        if len(values) == 2 and values[0] == 0:
+            findings.append(Finding(changed.path, line, "info", "RNG101",
+                "range(0, stop) spells out the default start of 0.",
+                "Use range(stop) directly."))
+        # RNG102 — range(start, stop, 1)
+        if len(values) == 3 and values[2] == 1:
+            findings.append(Finding(changed.path, line, "info", "RNG102",
+                "An explicit range() step of 1 is the default.",
+                "Drop the , 1 step."))
+        if any(value is None for value in values):
+            continue
+        if len(values) == 1:
+            start, stop, step = 0, values[0], 1
+        elif len(values) == 2:
+            start, stop, step = values[0], values[1], 1
+        else:
+            start, stop, step = values
+        # RNG103 — start == stop (or range(0)): always empty.
+        if start == stop:
+            findings.append(Finding(changed.path, line, "warning", "RNG103",
+                "This range() starts where it stops, so it is always empty and the loop body never runs.",
+                "Check the bounds — the stop value is probably wrong."))
+        # RNG104 — step direction runs away from the stop.
+        elif (step > 0 and start > stop) or (step < 0 and start < stop):
+            findings.append(Finding(changed.path, line, "warning", "RNG104",
+                "This range() steps away from its stop value, so it is always empty and the loop body never runs.",
+                "Swap the bounds or flip the step sign (use -1 to count down)."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -5595,6 +5670,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_sorting(tree, changed, _real))
     findings.extend(_check_slicing(tree, changed, _real))
     findings.extend(_check_indexing(tree, changed, _real))
+    findings.extend(_check_ranges(tree, changed, _real))
     return findings
 
 
