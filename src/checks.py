@@ -5489,6 +5489,117 @@ def _check_ranges(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
     return findings
 
 
+def _check_enumerate_zip(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python enumerate/zip rules ENM101–ENM105 (AST-based).
+
+    ENM101 (info): ``enumerate(items, start=0)`` (or positional
+    ``enumerate(items, 0)``) — a start of ``0`` is the default.
+    ENM102 (info): ``enumerate(range(stop))`` — the index and the
+    value are the same count, so the pairing adds nothing.
+    ENM103 (warning): ``zip()`` with no iterables is always empty,
+    so a loop over it never runs. ENM104 (warning):
+    ``zip(items, items)`` — the same simple expression zipped with
+    itself pairs every element with itself. ENM105 (info): an
+    ``enumerate(...)`` index that is never used (``for index, item
+    in enumerate(items)`` where ``index`` is not loaded, or the
+    same shape in a comprehension) — iterate the items directly.
+    Best-effort limits: only the bare ``enumerate(...)`` /
+    ``zip(...)`` names; ENM101 only a constant ``0`` start; ENM102
+    only a bare ``range(...)`` as the sole positional argument;
+    ENM104 only identical simple expressions (name, attribute or
+    subscript, matched by unparsed text) so two calls such as
+    ``zip(load(), load())`` are never guessed at; ENM105 only a
+    two-name unpacking target, counting a name loaded anywhere in
+    the loop body (including nested functions) as used.
+    """
+    findings: list[Finding] = []
+
+    def _is_zero(node) -> bool:
+        return isinstance(node, ast.Constant) and node.value == 0 \
+            and not isinstance(node.value, bool)
+
+    def _loaded(stmts) -> set[str]:
+        names: set[str] = set()
+        for stmt in stmts:
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+                    names.add(sub.id)
+        return names
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            line = _real(getattr(node, "lineno", 0))
+            if node.func.id == "enumerate" and node.args:
+                # ENM101 — explicit start=0.
+                start = node.args[1] if len(node.args) > 1 else None
+                for keyword in node.keywords:
+                    if keyword.arg == "start":
+                        start = keyword.value
+                if start is not None and _is_zero(start):
+                    findings.append(Finding(changed.path, line, "info", "ENM101",
+                        "enumerate() with a start of 0 spells out the default.",
+                        "Drop the start argument — counting from 0 is the default."))
+                # ENM102 — enumerate(range(...))
+                first = node.args[0]
+                if isinstance(first, ast.Call) and isinstance(first.func, ast.Name) \
+                        and first.func.id == "range":
+                    findings.append(Finding(changed.path, line, "info", "ENM102",
+                        "enumerate(range(...)) pairs each number with itself — the index and value are the same count.",
+                        "Use range(...) directly, or enumerate() over the real items."))
+            elif node.func.id == "zip":
+                # ENM103 — zip() with no iterables.
+                if not node.args:
+                    findings.append(Finding(changed.path, line, "warning", "ENM103",
+                        "zip() with no iterables is always empty, so a loop over it never runs.",
+                        "Pass the iterables to zip together, or remove the empty zip()."))
+                # ENM104 — same simple expression zipped with itself.
+                seen: dict[str, bool] = {}
+                for arg in node.args:
+                    if not isinstance(arg, (ast.Name, ast.Attribute, ast.Subscript)):
+                        continue
+                    text = ast.unparse(arg)
+                    if text in seen:
+                        findings.append(Finding(changed.path, line, "warning", "ENM104",
+                            f"zip() pairs '{text}' with itself, so every pair holds the same element twice.",
+                            "Zip two different iterables, or iterate the one iterable directly."))
+                        break
+                    seen[text] = True
+        # ENM105 — enumerate() index never used (for loop).
+        if isinstance(node, (ast.For, ast.AsyncFor)) \
+                and isinstance(node.target, ast.Tuple) and len(node.target.elts) == 2 \
+                and isinstance(node.target.elts[0], ast.Name) \
+                and isinstance(node.iter, ast.Call) \
+                and isinstance(node.iter.func, ast.Name) \
+                and node.iter.func.id == "enumerate":
+            index_name = node.target.elts[0].id
+            if index_name not in _loaded(node.body + node.orelse):
+                findings.append(Finding(changed.path,
+                    _real(getattr(node, "lineno", 0)), "info", "ENM105",
+                    f"The enumerate() index '{index_name}' is never used in the loop body.",
+                    "Iterate the items directly without enumerate()."))
+        # ENM105 — enumerate() index never used (comprehension).
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            for gen in node.generators:
+                if not (isinstance(gen.target, ast.Tuple) and len(gen.target.elts) == 2
+                        and isinstance(gen.target.elts[0], ast.Name)
+                        and isinstance(gen.iter, ast.Call)
+                        and isinstance(gen.iter.func, ast.Name)
+                        and gen.iter.func.id == "enumerate"):
+                    continue
+                index_name = gen.target.elts[0].id
+                used = _loaded(gen.ifs)
+                elt = node.key if isinstance(node, ast.DictComp) else node.elt
+                used |= _loaded([elt])
+                if isinstance(node, ast.DictComp):
+                    used |= _loaded([node.value])
+                if index_name not in used:
+                    findings.append(Finding(changed.path,
+                        _real(getattr(node, "lineno", 0)), "info", "ENM105",
+                        f"The enumerate() index '{index_name}' is never used in the comprehension.",
+                        "Iterate the items directly without enumerate()."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -5671,6 +5782,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_slicing(tree, changed, _real))
     findings.extend(_check_indexing(tree, changed, _real))
     findings.extend(_check_ranges(tree, changed, _real))
+    findings.extend(_check_enumerate_zip(tree, changed, _real))
     return findings
 
 
