@@ -6520,5 +6520,97 @@ class TestRangeRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+
+class TestEnumerateZipRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        lines = body.strip("\n").split("\n")
+        diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+        diff += f"@@ -1,0 +1,{len(lines)} @@\n"
+        diff += "\n".join("+" + line for line in lines) + "\n"
+        findings = review_files(parse_unified_diff(diff))
+        return [f for f in findings if f.rule == rule]
+
+    def test_explicit_start_zero_keyword_flagged(self):
+        body = "def pairs(items):\n    return list(enumerate(items, start=0))\n"
+        flagged = self._flagged(body, "ENM101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 2)
+
+    def test_explicit_start_zero_positional_flagged(self):
+        body = "def pairs(items):\n    return list(enumerate(items, 0))\n"
+        self.assertEqual(len(self._flagged(body, "ENM101")), 1)
+
+    def test_start_one_not_flagged_enm101(self):
+        body = "def pairs(items):\n    return list(enumerate(items, start=1))\n"
+        self.assertEqual(self._flagged(body, "ENM101"), [])
+
+    def test_plain_enumerate_not_flagged_enm101(self):
+        body = "def pairs(items):\n    return list(enumerate(items))\n"
+        self.assertEqual(self._flagged(body, "ENM101"), [])
+
+    def test_enumerate_range_flagged(self):
+        body = "def pairs(stop):\n    return list(enumerate(range(stop)))\n"
+        flagged = self._flagged(body, "ENM102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_enumerate_items_not_flagged_enm102(self):
+        body = "def pairs(items):\n    return list(enumerate(items))\n"
+        self.assertEqual(self._flagged(body, "ENM102"), [])
+
+    def test_empty_zip_flagged(self):
+        body = "def pairs():\n    return list(zip())\n"
+        flagged = self._flagged(body, "ENM103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_zip_with_iterables_not_flagged_enm103(self):
+        body = "def pairs(a, b):\n    return list(zip(a, b))\n"
+        self.assertEqual(self._flagged(body, "ENM103"), [])
+
+    def test_zip_same_name_flagged(self):
+        body = "def pairs(items):\n    return list(zip(items, items))\n"
+        flagged = self._flagged(body, "ENM104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_zip_same_attribute_flagged(self):
+        body = "def pairs(box):\n    return list(zip(box.items, box.items))\n"
+        self.assertEqual(len(self._flagged(body, "ENM104")), 1)
+
+    def test_zip_different_names_not_flagged_enm104(self):
+        body = "def pairs(a, b):\n    return list(zip(a, b))\n"
+        self.assertEqual(self._flagged(body, "ENM104"), [])
+
+    def test_zip_two_calls_not_flagged_enm104(self):
+        body = "def pairs(load):\n    return list(zip(load(), load()))\n"
+        self.assertEqual(self._flagged(body, "ENM104"), [])
+
+    def test_unused_index_in_loop_flagged(self):
+        body = "def names(items):\n    out = []\n    for index, item in enumerate(items):\n        out.append(item.upper())\n    return out\n"
+        flagged = self._flagged(body, "ENM105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertEqual(flagged[0].line, 3)
+
+    def test_underscore_index_flagged_enm105(self):
+        body = "def names(items):\n    return [item.upper() for _, item in enumerate(items)]\n"
+        self.assertEqual(len(self._flagged(body, "ENM105")), 1)
+
+    def test_used_index_not_flagged_enm105(self):
+        body = "def names(items):\n    return [f'{index}: {item}' for index, item in enumerate(items)]\n"
+        self.assertEqual(self._flagged(body, "ENM105"), [])
+
+    def test_index_used_in_condition_not_flagged_enm105(self):
+        body = "def first(items):\n    return [item for index, item in enumerate(items) if index == 0]\n"
+        self.assertEqual(self._flagged(body, "ENM105"), [])
+
+    def test_clean_enumerate_zip_flags_nothing(self):
+        body = "def pairs(a, b):\n    return [(i, x, y) for i, (x, y) in enumerate(zip(a, b), start=1)]\n"
+        for rule in ("ENM101", "ENM102", "ENM103", "ENM104", "ENM105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
