@@ -6612,5 +6612,71 @@ class TestEnumerateZipRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+
+class TestMinMaxRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_empty_min_flagged(self):
+        flagged = self._flagged("def pick():\n    return min()\n", "MMX101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_empty_max_flagged(self):
+        self.assertEqual(len(self._flagged("def pick():\n    return max()\n", "MMX101")), 1)
+
+    def test_min_with_items_not_flagged_mmx101(self):
+        self.assertEqual(self._flagged("def pick(items):\n    return min(items)\n", "MMX101"), [])
+
+    def test_min_same_name_flagged(self):
+        flagged = self._flagged("def pick(value):\n    return min(value, value)\n", "MMX102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_max_same_attribute_flagged(self):
+        self.assertEqual(len(self._flagged("def pick(box):\n    return max(box.score, box.score)\n", "MMX102")), 1)
+
+    def test_min_different_names_not_flagged_mmx102(self):
+        self.assertEqual(self._flagged("def pick(a, b):\n    return min(a, b)\n", "MMX102"), [])
+
+    def test_min_two_calls_not_flagged_mmx102(self):
+        self.assertEqual(self._flagged("def pick(load):\n    return min(load(), load())\n", "MMX102"), [])
+
+    def test_min_of_sorted_flagged(self):
+        flagged = self._flagged("def pick(items):\n    return min(sorted(items))\n", "MMX103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_max_of_sorted_flagged(self):
+        self.assertEqual(len(self._flagged("def pick(items):\n    return max(sorted(items))\n", "MMX103")), 1)
+
+    def test_min_of_items_not_flagged_mmx103(self):
+        self.assertEqual(self._flagged("def pick(items):\n    return min(items)\n", "MMX103"), [])
+
+    def test_identity_key_flagged(self):
+        flagged = self._flagged("def pick(items):\n    return min(items, key=lambda item: item)\n", "MMX104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_real_key_not_flagged_mmx104(self):
+        self.assertEqual(self._flagged("def pick(items):\n    return max(items, key=lambda item: item.score)\n", "MMX104"), [])
+
+    def test_default_with_two_args_flagged(self):
+        flagged = self._flagged("def pick(a, b):\n    return min(a, b, default=0)\n", "MMX105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_default_with_one_iterable_not_flagged_mmx105(self):
+        self.assertEqual(self._flagged("def pick(items):\n    return max(items, default=0)\n", "MMX105"), [])
+
+    def test_clean_min_max_flags_nothing(self):
+        body = "def pick(items):\n    return min(items, default=0), max(items, key=len)\n"
+        for rule in ("MMX101", "MMX102", "MMX103", "MMX104", "MMX105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
