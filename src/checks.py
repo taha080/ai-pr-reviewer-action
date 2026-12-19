@@ -5600,6 +5600,76 @@ def _check_enumerate_zip(tree: ast.AST, changed: ChangedFile, _real) -> list[Fin
     return findings
 
 
+def _check_min_max(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python min/max rules MMX101–MMX105 (AST-based).
+
+    MMX101 (warning): ``min()`` / ``max()`` with no arguments raises
+    ``TypeError``. MMX102 (warning): ``min(value, value)`` — the
+    same simple expression passed twice can never change the
+    result. MMX103 (info): ``min(sorted(items))`` /
+    ``max(sorted(items))`` sorts everything only to read one end.
+    MMX104 (info): ``key=lambda item: item`` identity key on
+    ``min(...)`` / ``max(...)`` does nothing. MMX105 (warning):
+    ``default=`` with more than one positional argument raises
+    ``TypeError`` — ``default`` is only allowed with a single
+    iterable. Best-effort limits: only the bare ``min(...)`` /
+    ``max(...)`` names; MMX102 only identical simple expressions
+    (name, attribute or subscript, matched by unparsed text) so
+    two calls such as ``min(load(), load())`` are never guessed
+    at; MMX103 only a bare ``sorted(...)`` as the sole positional
+    argument; MMX104 only a one-parameter lambda whose body is
+    exactly that parameter.
+    """
+    findings: list[Finding] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in ("min", "max")):
+            continue
+        name = node.func.id
+        line = _real(getattr(node, "lineno", 0))
+        # MMX101 — no arguments.
+        if not node.args and not any(k.arg is None for k in node.keywords):
+            findings.append(Finding(changed.path, line, "warning", "MMX101",
+                f"{name}() with no arguments raises TypeError.",
+                f"Pass an iterable or the values to compare to {name}()."))
+        # MMX102 — same simple expression twice.
+        seen: dict[str, bool] = {}
+        for arg in node.args:
+            if not isinstance(arg, (ast.Name, ast.Attribute, ast.Subscript)):
+                continue
+            text = ast.unparse(arg)
+            if text in seen:
+                findings.append(Finding(changed.path, line, "warning", "MMX102",
+                    f"{name}() is passed '{text}' twice, so the duplicate can never change the result.",
+                    "Drop the duplicate argument."))
+                break
+            seen[text] = True
+        # MMX103 — min/max of a sorted() call.
+        if len(node.args) == 1 and isinstance(node.args[0], ast.Call) \
+                and isinstance(node.args[0].func, ast.Name) \
+                and node.args[0].func.id == "sorted":
+            end = "first" if name == "min" else "last"
+            findings.append(Finding(changed.path, line, "info", "MMX103",
+                f"{name}(sorted(...)) sorts everything only to read the {end} value.",
+                f"Use {name}(...) directly on the items — no sort is needed."))
+        for keyword in node.keywords:
+            # MMX104 — identity key lambda.
+            if keyword.arg == "key" and isinstance(keyword.value, ast.Lambda) \
+                    and len(keyword.value.args.args) == 1 \
+                    and not keyword.value.args.kwonlyargs \
+                    and isinstance(keyword.value.body, ast.Name) \
+                    and keyword.value.body.id == keyword.value.args.args[0].arg:
+                findings.append(Finding(changed.path, line, "info", "MMX104",
+                    f"key=lambda item: item on {name}() is an identity key that changes nothing.",
+                    "Drop the key argument."))
+            # MMX105 — default= with multiple positional arguments.
+            if keyword.arg == "default" and len(node.args) > 1:
+                findings.append(Finding(changed.path, line, "warning", "MMX105",
+                    f"{name}() with default= and more than one argument raises TypeError — default is only allowed with a single iterable.",
+                    "Pass one iterable with default=, or drop default=."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -5783,6 +5853,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_indexing(tree, changed, _real))
     findings.extend(_check_ranges(tree, changed, _real))
     findings.extend(_check_enumerate_zip(tree, changed, _real))
+    findings.extend(_check_min_max(tree, changed, _real))
     return findings
 
 
