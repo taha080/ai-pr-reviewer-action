@@ -5,6 +5,66 @@ bug patterns, complexity, imports, error handling, style and missing tests** —
 optional AI summary when you bring your own Groq key (BYOK). No paid service,
 no data stored anywhere.
 
+**546 passing tests. It reviews its own pull requests.** Static analysis runs
+entirely inside your GitHub Actions runner, so your code never leaves GitHub
+unless you opt into the AI summary with your own key.
+
+## Quick start (30 seconds)
+
+Add `.github/workflows/pr-review.yml` to your repo:
+
+```yaml
+name: PR review
+on:
+  pull_request:
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: taha080/ai-pr-reviewer-action@v1.36
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+That is the whole setup. Open a pull request and one review comment appears,
+updated in place on every push instead of spamming the thread.
+
+> Pin a release tag such as `@v1.36`. The floating `@v1` tag still points at
+> an early build, so it will not give you the current rules.
+
+## What a real review looks like
+
+This is the action's own comment on
+[PR #42](https://github.com/taha080/ai-pr-reviewer-action/pull/42#issuecomment-7866909780),
+not a mock-up:
+
+> **AI PR Review — #42**
+>
+> No blocking issues, but 4 warnings worth a look.
+>
+> | Severity | Count |
+> | --- | ---: |
+> | Error | 0 |
+> | Warning | 4 |
+> | Info | 2 |
+>
+> - **MMX101** `examples/minmax-example.py`:10 — min() with no arguments raises TypeError.
+>   - _Fix: Pass an iterable or the values to compare to min()._
+> - **MMX105** `examples/minmax-example.py`:30 — min() with default= and more than one argument raises TypeError.
+>   - _Fix: Pass one iterable with default=, or drop default=._
+> - **TST001** — Source files changed but no test file was touched in this PR.
+
+Every finding names the rule, the file and line, and a concrete fix. Rules
+you have deliberately decided not to enforce can be silenced with
+`ignore-rules`.
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). If it
+catches something real in your repo, a star helps other people find it.
+
+
 ## What it checks
 
 | Category | Examples |
@@ -67,7 +127,7 @@ jobs:
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: taha080/ai-pr-reviewer-action@v1
+      - uses: taha080/ai-pr-reviewer-action@v1.36
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on: error        # error | warning | none
@@ -82,7 +142,7 @@ different `comment-marker` so each keeps its own comment instead of
 overwriting the other's:
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1
+      - uses: taha080/ai-pr-reviewer-action@v1.36
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           comment-marker: security-scan   # its own comment, updated in place
@@ -92,7 +152,7 @@ To silence rules you have deliberately decided not to enforce, pass their
 ids to `ignore-rules` (comma-separated, case-insensitive):
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1
+      - uses: taha080/ai-pr-reviewer-action@v1.36
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           ignore-rules: STY002, BUG003   # allow print() and TODO markers
@@ -103,7 +163,7 @@ ids to `ignore-rules` (comma-separated, case-insensitive):
 Add a `GROQ_API_KEY` repository secret and pass it in:
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1
+      - uses: taha080/ai-pr-reviewer-action@v1.36
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           groq-api-key: ${{ secrets.GROQ_API_KEY }}
