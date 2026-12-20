@@ -6678,5 +6678,73 @@ class TestMinMaxRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+
+class TestAggregationRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_empty_sum_flagged(self):
+        flagged = self._flagged("def total():\n    return sum()\n", "AGG101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_empty_any_and_all_flagged(self):
+        self.assertEqual(len(self._flagged("def check():\n    return any()\n", "AGG101")), 1)
+        self.assertEqual(len(self._flagged("def check():\n    return all()\n", "AGG101")), 1)
+
+    def test_sum_with_items_not_flagged_agg101(self):
+        self.assertEqual(self._flagged("def total(items):\n    return sum(items)\n", "AGG101"), [])
+
+    def test_explicit_zero_start_flagged(self):
+        flagged = self._flagged("def total(items):\n    return sum(items, 0)\n", "AGG102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_explicit_zero_start_keyword_flagged(self):
+        self.assertEqual(len(self._flagged("def total(items):\n    return sum(items, start=0)\n", "AGG102")), 1)
+
+    def test_real_start_not_flagged_agg102(self):
+        self.assertEqual(self._flagged("def total(items):\n    return sum(items, 100)\n", "AGG102"), [])
+
+    def test_any_empty_list_flagged(self):
+        flagged = self._flagged("def check():\n    return any([])\n", "AGG103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_all_empty_tuple_and_sum_empty_set_flagged(self):
+        self.assertEqual(len(self._flagged("def check():\n    return all(())\n", "AGG103")), 1)
+        self.assertEqual(len(self._flagged("def total():\n    return sum(set())\n", "AGG103")), 0)
+
+    def test_any_items_not_flagged_agg103(self):
+        self.assertEqual(self._flagged("def check(items):\n    return any(items)\n", "AGG103"), [])
+
+    def test_len_of_listcomp_flagged(self):
+        flagged = self._flagged("def count(items):\n    return len([x for x in items if x > 0])\n", "AGG104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_len_of_items_not_flagged_agg104(self):
+        self.assertEqual(self._flagged("def count(items):\n    return len(items)\n", "AGG104"), [])
+
+    def test_any_equality_membership_flagged(self):
+        flagged = self._flagged("def has(items, value):\n    return any(item == value for item in items)\n", "AGG105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_any_equality_reversed_flagged(self):
+        self.assertEqual(len(self._flagged("def has(items, value):\n    return any(value == item for item in items)\n", "AGG105")), 1)
+
+    def test_any_real_condition_not_flagged_agg105(self):
+        self.assertEqual(self._flagged("def has(items):\n    return any(item > 0 for item in items)\n", "AGG105"), [])
+
+    def test_clean_aggregation_flags_nothing(self):
+        body = "def stats(items, value):\n    return sum(items), any(items), value in items\n"
+        for rule in ("AGG101", "AGG102", "AGG103", "AGG104", "AGG105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
