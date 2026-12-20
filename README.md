@@ -5,7 +5,7 @@ bug patterns, complexity, imports, error handling, style and missing tests** —
 optional AI summary when you bring your own Groq key (BYOK). No paid service,
 no data stored anywhere.
 
-**546 passing tests. It reviews its own pull requests.** Static analysis runs
+**561 passing tests. It reviews its own pull requests.** Static analysis runs
 entirely inside your GitHub Actions runner, so your code never leaves GitHub
 unless you opt into the AI summary with your own key.
 
@@ -24,7 +24,7 @@ jobs:
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: taha080/ai-pr-reviewer-action@v1.36
+      - uses: taha080/ai-pr-reviewer-action@v1.37
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -32,7 +32,7 @@ jobs:
 That is the whole setup. Open a pull request and one review comment appears,
 updated in place on every push instead of spamming the thread.
 
-> Pin a release tag such as `@v1.36`. The floating `@v1` tag still points at
+> Pin a release tag such as `@v1.37`. The floating `@v1` tag still points at
 > an early build, so it will not give you the current rules.
 
 ## What a real review looks like
@@ -101,6 +101,7 @@ catches something real in your repo, a star helps other people find it.
 | Ranges | Range shapes that spell out defaults, never run or raise — `range(0, stop)` instead of `range(stop)`, explicit `range(start, stop, 1)` step, `range(5, 5)` / `range(0)` which are always empty, `range(10, 0)` stepping away from the stop, `range(start, stop, 0)` zero step which raises `ValueError` (Python AST: RNG101–RNG105) |
 | Enumerate / zip | Enumerate and zip shapes that spell out defaults, pair a value with itself or never run — `enumerate(items, start=0)` instead of `enumerate(items)`, `enumerate(range(stop))` where index and value are the same count, `zip()` with no iterables which is always empty, `zip(items, items)` pairing every element with itself, an `enumerate()` index that is never used (Python AST: ENM101–ENM105) |
 | Min / max | Min and max shapes that raise, repeat or sort for nothing — `min()` / `max()` with no arguments which raises `TypeError`, `min(value, value)` passing the same value twice, `min(sorted(items))` sorting everything to read one end, `key=lambda item: item` identity keys, `min(a, b, default=0)` where `default=` with more than one argument raises `TypeError` (Python AST: MMX101–MMX105) |
+| Aggregation | Sum, any and all shapes that raise, repeat a default or build for nothing — `sum()` / `any()` / `all()` with no arguments which raises `TypeError`, `sum(items, 0)` spelling out the default start, `any([])` / `all(())` over an empty literal which is always `False` / `True`, `len([x for x in items if cond])` building a list only to count it, `any(item == value for item in items)` spelling out a membership test (Python AST: AGG101–AGG105) |
 | Error handling | Silent `except` handlers (body is only `pass`), raising a new exception inside a handler without `from`, catching `BaseException`, a `try` block that does nothing (Python AST: ERR001–ERR004) |
 | Complexity | Functions over 50 lines, over 5 arguments, nesting deeper than 3 levels, more than 5 returns, boolean flag parameters, nested or over-long comprehensions, lambdas assigned to a variable (Python AST: CPL001–CPL007; JS/TS via brace tracking) |
 | Imports | Wildcard imports, unused imports, imports inside a function or class instead of at the top of the module (Python AST: IMP001–IMP003) |
@@ -127,7 +128,7 @@ jobs:
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: taha080/ai-pr-reviewer-action@v1.36
+      - uses: taha080/ai-pr-reviewer-action@v1.37
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on: error        # error | warning | none
@@ -142,7 +143,7 @@ different `comment-marker` so each keeps its own comment instead of
 overwriting the other's:
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1.36
+      - uses: taha080/ai-pr-reviewer-action@v1.37
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           comment-marker: security-scan   # its own comment, updated in place
@@ -152,7 +153,7 @@ To silence rules you have deliberately decided not to enforce, pass their
 ids to `ignore-rules` (comma-separated, case-insensitive):
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1.36
+      - uses: taha080/ai-pr-reviewer-action@v1.37
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           ignore-rules: STY002, BUG003   # allow print() and TODO markers
@@ -163,7 +164,7 @@ ids to `ignore-rules` (comma-separated, case-insensitive):
 Add a `GROQ_API_KEY` repository secret and pass it in:
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1.36
+      - uses: taha080/ai-pr-reviewer-action@v1.37
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           groq-api-key: ${{ secrets.GROQ_API_KEY }}
@@ -411,6 +412,8 @@ Day 41 (17 Dec 2026): Python range rules shipped (RNG101–RNG105, 17 new tests,
 Day 42 (18 Dec 2026): Python enumerate/zip rules shipped (ENM101–ENM105, 17 new tests, 531 passing) — `enumerate(items, start=0)` spells out the default start (drop it), `enumerate(range(stop))` pairs each number with itself so the index and value are the same count (use `range(...)` directly), `zip()` with no iterables is always empty so a loop over it never runs, `zip(items, items)` pairs every element with itself, and an `enumerate()` index that is never used means the items should be iterated directly. The checks are AST-based and best-effort by design: only the bare `enumerate(...)` / `zip(...)` names, ENM101 only a constant `0` start, ENM102 only a bare `range(...)` as the sole positional argument, ENM104 only identical simple expressions (name, attribute or subscript) so two calls such as `zip(load(), load())` are never guessed at, and ENM105 only a two-name unpacking target in a loop or comprehension, counting a name loaded anywhere in the body as used. Dogfooded on real PR #41: the action's own review comment flagged ENM101, ENM102, ENM103, ENM104 and ENM105 on the new examples/enumerate-example.py fixture (plus the expected TST001), and the PR was merged with all 3 checks green. Release v1.35 published the same day. Note: the v1 tag still points at the Day 2 code — the release edit page offers no way to move a tag, so @v1 users still get the old rules until the tag is moved with a git tag push (follow-up). Next: the next rule set, December's 2nd monthly project, or a first check for another language.
 
 Day 43 (19 Dec 2026): Python min/max rules shipped (MMX101–MMX105, 15 new tests, 546 passing) — `min()` / `max()` with no arguments raises `TypeError`, `min(value, value)` passes the same value twice so the duplicate can never change the result, `min(sorted(items))` sorts everything only to read one end (use `min(items)` directly), `key=lambda item: item` is an identity key that changes nothing, and `min(a, b, default=0)` raises `TypeError` because `default=` is only allowed with a single iterable. The checks are AST-based and best-effort by design: only the bare `min(...)` / `max(...)` names, MMX102 only identical simple expressions (name, attribute or subscript) so two calls such as `min(load(), load())` are never guessed at, MMX103 only a bare `sorted(...)` as the sole positional argument, and MMX104 only a one-parameter lambda whose body is exactly that parameter. Dogfooded on real PR #42: the action's own review comment flagged MMX101, MMX102, MMX103, MMX104 and MMX105 on the new examples/minmax-example.py fixture (plus the expected TST001), and the PR was merged with all 3 checks green. Release v1.36 published the same day. Note: the v1 tag still points at the Day 2 code — the release edit page offers no way to move a tag, so @v1 users still get the old rules until the tag is moved with a git tag push (follow-up). Next: the next rule set, December's 2nd monthly project, or a first check for another language.
+
+Day 44 (20 Dec 2026): Python aggregation rules shipped (AGG101–AGG105, 15 new tests, 561 passing) — `sum()` / `any()` / `all()` with no arguments raises `TypeError`, `sum(items, 0)` spells out the default start value (drop it), aggregating an empty literal such as `any([])` or `all(())` always gives the same `False` / `True` (and `sum([])` is always `0`), `len([x for x in items if cond])` builds a whole list only to count it (use `sum(1 for x in items if cond)`), and `any(item == value for item in items)` is a membership test spelled out (use `value in items`). The checks are AST-based and best-effort by design: only the bare `sum(...)` / `any(...)` / `all(...)` / `len(...)` names, AGG102 only a constant `0` start, AGG103 only an empty list, tuple or set literal as the sole argument, AGG104 only a list comprehension as the sole `len()` argument, and AGG105 only a single-generator expression with no conditions whose element is one `==` comparison against the loop variable. Shipped as PR #44 (rules + tests, all 3 checks green) and dogfooded on real PR #45: the action's own review comment flagged AGG101, AGG102, AGG103, AGG104 and AGG105 on the new examples/aggregation-example.py fixture (plus the expected TST001), and the PR was merged with all 3 checks green. Release v1.37 published the same day. Note: the v1 tag still points at the Day 2 code — the release edit page offers no way to move a tag, so @v1 users still get the old rules until the tag is moved with a git tag push (follow-up). Next: the next rule set, December's 2nd monthly project, or a first check for another language.
 
 ## License
 
