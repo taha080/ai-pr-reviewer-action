@@ -5670,6 +5670,85 @@ def _check_min_max(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
     return findings
 
 
+def _check_aggregation(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python aggregation rules AGG101–AGG105 (AST-based).
+
+    AGG101 (warning): ``sum()`` / ``any()`` / ``all()`` with no
+    arguments raises ``TypeError``. AGG102 (info):
+    ``sum(items, 0)`` / ``sum(items, start=0)`` spells out the
+    default start value. AGG103 (warning): aggregating an empty
+    literal — ``any([])`` is always ``False``, ``all(())`` is
+    always ``True`` and ``sum([])`` is always ``0``. AGG104
+    (info): ``len([x for x in items if cond])`` builds a whole
+    list only to count it; ``sum(1 for x in items if cond)``
+    counts without storing anything. AGG105 (info):
+    ``any(item == value for item in items)`` is a membership test
+    spelled out; ``value in items`` says it directly and stops
+    at the first match. Best-effort limits: only the bare
+    ``sum`` / ``any`` / ``all`` / ``len`` names; AGG102 only a
+    constant ``0`` start; AGG103 only an empty list, tuple or set
+    literal as the sole argument; AGG104 only a list
+    comprehension as the sole ``len()`` argument; AGG105 only a
+    single-generator expression with no conditions whose element
+    is one ``==`` comparison against the loop variable.
+    """
+    findings: list[Finding] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        line = _real(getattr(node, "lineno", 0))
+        if name in ("sum", "any", "all"):
+            # AGG101 — no arguments.
+            if not node.args and not any(k.arg is None for k in node.keywords):
+                findings.append(Finding(changed.path, line, "warning", "AGG101",
+                    f"{name}() with no arguments raises TypeError.",
+                    f"Pass an iterable to {name}()."))
+            # AGG102 — explicit default start on sum().
+            if name == "sum":
+                start = node.args[1] if len(node.args) > 1 else None
+                for keyword in node.keywords:
+                    if keyword.arg == "start":
+                        start = keyword.value
+                if isinstance(start, ast.Constant) and start.value == 0 \
+                        and not isinstance(start.value, bool):
+                    findings.append(Finding(changed.path, line, "info", "AGG102",
+                        "sum(items, 0) spells out the default start value.",
+                        "Drop the start argument — sum() already starts from 0."))
+            # AGG103 — aggregating an empty literal.
+            if len(node.args) == 1 and isinstance(
+                    node.args[0], (ast.List, ast.Tuple, ast.Set)) \
+                    and not node.args[0].elts:
+                result = {"any": "False", "all": "True", "sum": "0"}[name]
+                findings.append(Finding(changed.path, line, "warning", "AGG103",
+                    f"{name}() over an empty literal is always {result}.",
+                    f"Use {result} directly, or pass the real items."))
+            # AGG105 — any(item == value for item in items).
+            if name == "any" and len(node.args) == 1 \
+                    and isinstance(node.args[0], ast.GeneratorExp) \
+                    and len(node.args[0].generators) == 1 \
+                    and not node.args[0].generators[0].ifs \
+                    and isinstance(node.args[0].generators[0].target, ast.Name) \
+                    and isinstance(node.args[0].elt, ast.Compare) \
+                    and len(node.args[0].elt.ops) == 1 \
+                    and isinstance(node.args[0].elt.ops[0], ast.Eq):
+                var = node.args[0].generators[0].target.id
+                elt = node.args[0].elt
+                sides = [elt.left, elt.comparators[0]]
+                if any(isinstance(side, ast.Name) and side.id == var
+                       for side in sides):
+                    findings.append(Finding(changed.path, line, "info", "AGG105",
+                        "any(item == value for item in items) is a membership test spelled out.",
+                        "Use 'value in items' — it stops at the first match."))
+        # AGG104 — len() of a list comprehension counts by building.
+        if name == "len" and len(node.args) == 1 \
+                and isinstance(node.args[0], ast.ListComp):
+            findings.append(Finding(changed.path, line, "info", "AGG104",
+                "len([... for ...]) builds a whole list only to count it.",
+                "Count with sum(1 for ... if ...) instead — nothing is stored."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -5854,6 +5933,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_ranges(tree, changed, _real))
     findings.extend(_check_enumerate_zip(tree, changed, _real))
     findings.extend(_check_min_max(tree, changed, _real))
+    findings.extend(_check_aggregation(tree, changed, _real))
     return findings
 
 
