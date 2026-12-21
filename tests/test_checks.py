@@ -6746,5 +6746,74 @@ class TestAggregationRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestLengthRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_len_no_args_flagged(self):
+        flagged = self._flagged("def size():\n    return len()\n", "LEN101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_len_two_args_flagged(self):
+        self.assertEqual(len(self._flagged("def size(a, b):\n    return len(a, b)\n", "LEN101")), 1)
+
+    def test_len_one_arg_not_flagged_len101(self):
+        self.assertEqual(self._flagged("def size(items):\n    return len(items)\n", "LEN101"), [])
+
+    def test_len_starred_not_flagged_len101(self):
+        self.assertEqual(self._flagged("def size(groups):\n    return len(*groups)\n", "LEN101"), [])
+
+    def test_len_at_least_zero_flagged(self):
+        flagged = self._flagged("def check(items):\n    return len(items) >= 0\n", "LEN102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_len_below_zero_and_mirrored_flagged(self):
+        self.assertEqual(len(self._flagged("def check(items):\n    return len(items) < 0\n", "LEN102")), 1)
+        self.assertEqual(len(self._flagged("def check(items):\n    return 0 <= len(items)\n", "LEN102")), 1)
+        self.assertEqual(len(self._flagged("def check(items):\n    return 0 > len(items)\n", "LEN102")), 1)
+
+    def test_len_real_comparison_not_flagged_len102(self):
+        self.assertEqual(self._flagged("def check(items):\n    return len(items) >= 3\n", "LEN102"), [])
+
+    def test_len_of_list_literal_flagged(self):
+        flagged = self._flagged("def size():\n    return len([1, 2, 3])\n", "LEN103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertIn("always 3", flagged[0].message)
+
+    def test_len_of_string_and_dict_literal_flagged(self):
+        self.assertEqual(len(self._flagged("def size():\n    return len('hello')\n", "LEN103")), 1)
+        self.assertEqual(len(self._flagged("def size():\n    return len({'a': 1})\n", "LEN103")), 1)
+
+    def test_len_of_items_not_flagged_len103(self):
+        self.assertEqual(self._flagged("def size(items):\n    return len(items)\n", "LEN103"), [])
+
+    def test_bool_of_len_flagged(self):
+        flagged = self._flagged("def check(items):\n    return bool(len(items))\n", "LEN104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_bool_of_items_not_flagged_len104(self):
+        self.assertEqual(self._flagged("def check(items):\n    return bool(items)\n", "LEN104"), [])
+
+    def test_len_of_sorted_flagged(self):
+        flagged = self._flagged("def size(items):\n    return len(sorted(items))\n", "LEN105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_len_of_items_not_flagged_len105(self):
+        self.assertEqual(self._flagged("def size(items):\n    return len(items)\n", "LEN105"), [])
+
+    def test_clean_length_flags_nothing(self):
+        body = "def size(items):\n    return len(items), bool(items), len(items) >= 3\n"
+        for rule in ("LEN101", "LEN102", "LEN103", "LEN104", "LEN105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
