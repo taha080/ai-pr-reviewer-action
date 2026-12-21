@@ -5748,6 +5748,104 @@ def _check_aggregation(tree: ast.AST, changed: ChangedFile, _real) -> list[Findi
                 "Count with sum(1 for ... if ...) instead — nothing is stored."))
     return findings
 
+def _check_lengths(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python length rules LEN101–LEN105 (AST-based).
+
+    LEN101 (warning): ``len()`` with no argument, or more than one,
+    raises ``TypeError``. LEN102 (warning): ``len(items) >= 0`` is
+    always true and ``len(items) < 0`` is always false (and the
+    mirrored ``0 <= len(items)`` / ``0 > len(items)``) — a length
+    is never negative, so the test decides nothing. LEN103 (info):
+    ``len("hello")`` / ``len([1, 2, 3])`` measures a literal whose
+    length is already known. LEN104 (info): ``bool(len(items))``
+    counts everything only to ask whether anything is there;
+    ``bool(items)`` says it directly. LEN105 (info):
+    ``len(sorted(items))`` sorts everything only to count it;
+    ``len(items)`` gives the same number. Best-effort limits: only
+    the bare ``len`` / ``bool`` / ``sorted`` names; LEN101 ignores
+    starred arguments, whose count cannot be known; LEN102 only a
+    single comparison against the constant ``0``; LEN103 only a
+    string, bytes, list, tuple, set or dict literal as the sole
+    argument; LEN104 only ``bool(...)`` whose sole argument is a
+    one-argument ``len(...)`` call.
+    """
+    findings: list[Finding] = []
+
+    def _is_len_call(expr: ast.expr) -> bool:
+        return (isinstance(expr, ast.Call)
+                and isinstance(expr.func, ast.Name)
+                and expr.func.id == "len" and len(expr.args) == 1)
+
+    for node in ast.walk(tree):
+        # LEN102 — len(x) >= 0 / len(x) < 0 (and mirrored forms).
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 \
+                and len(node.comparators) == 1:
+            left, op, right = node.left, node.ops[0], node.comparators[0]
+            def _is_zero(expr: ast.expr) -> bool:
+                return (isinstance(expr, ast.Constant)
+                        and expr.value == 0
+                        and not isinstance(expr.value, bool))
+            always = None
+            if _is_len_call(left) and _is_zero(right):
+                if isinstance(op, ast.GtE):
+                    always = True
+                elif isinstance(op, ast.Lt):
+                    always = False
+            elif _is_zero(left) and _is_len_call(right):
+                if isinstance(op, ast.LtE):
+                    always = True
+                elif isinstance(op, ast.Gt):
+                    always = False
+            if always is not None:
+                findings.append(Finding(
+                    changed.path, _real(getattr(node, "lineno", 0)),
+                    "warning", "LEN102",
+                    f"This comparison with len() is always "
+                    f"{'true' if always else 'false'} — a length is never negative.",
+                    "Test the items themselves, e.g. 'if items:' or 'if not items:'."))
+            continue
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        line = _real(getattr(node, "lineno", 0))
+        if name == "len":
+            # LEN101 — wrong number of arguments.
+            if not any(isinstance(arg, ast.Starred) for arg in node.args) \
+                    and len(node.args) != 1:
+                findings.append(Finding(changed.path, line, "warning", "LEN101",
+                    f"len() with {len(node.args)} arguments raises TypeError — it takes exactly one.",
+                    "Pass the one object whose length you want to len()."))
+            if len(node.args) == 1:
+                arg = node.args[0]
+                # LEN103 — length of a literal is already known.
+                known = None
+                if isinstance(arg, ast.Constant) \
+                        and isinstance(arg.value, (str, bytes)):
+                    known = len(arg.value)
+                elif isinstance(arg, (ast.List, ast.Tuple, ast.Set)):
+                    if not any(isinstance(elt, ast.Starred) for elt in arg.elts):
+                        known = len(arg.elts)
+                elif isinstance(arg, ast.Dict):
+                    if all(key is not None for key in arg.keys):
+                        known = len(arg.keys)
+                if known is not None:
+                    findings.append(Finding(changed.path, line, "info", "LEN103",
+                        f"len() of a literal is always {known}.",
+                        f"Use {known} directly, or measure the real items."))
+                # LEN105 — len(sorted(items)) sorts only to count.
+                if isinstance(arg, ast.Call) \
+                        and isinstance(arg.func, ast.Name) \
+                        and arg.func.id == "sorted" and len(arg.args) == 1:
+                    findings.append(Finding(changed.path, line, "info", "LEN105",
+                        "len(sorted(...)) sorts everything only to count it.",
+                        "Use len(...) directly on the items — no sort is needed."))
+        # LEN104 — bool(len(items)).
+        if name == "bool" and len(node.args) == 1 and _is_len_call(node.args[0]):
+            findings.append(Finding(changed.path, line, "info", "LEN104",
+                "bool(len(...)) counts everything only to ask whether anything is there.",
+                "Use bool(items) directly, or test 'if items:'."))
+    return findings
+
 
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
@@ -5934,6 +6032,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_enumerate_zip(tree, changed, _real))
     findings.extend(_check_min_max(tree, changed, _real))
     findings.extend(_check_aggregation(tree, changed, _real))
+    findings.extend(_check_lengths(tree, changed, _real))
     return findings
 
 
