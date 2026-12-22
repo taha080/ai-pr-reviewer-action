@@ -5,7 +5,7 @@ bug patterns, complexity, imports, error handling, style and missing tests** —
 optional AI summary when you bring your own Groq key (BYOK). No paid service,
 no data stored anywhere.
 
-**576 passing tests. It reviews its own pull requests.** Static analysis runs
+**591 passing tests. It reviews its own pull requests.** Static analysis runs
 entirely inside your GitHub Actions runner, so your code never leaves GitHub
 unless you opt into the AI summary with your own key.
 
@@ -24,7 +24,7 @@ jobs:
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: taha080/ai-pr-reviewer-action@v1.38
+      - uses: taha080/ai-pr-reviewer-action@v1.39
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -32,7 +32,7 @@ jobs:
 That is the whole setup. Open a pull request and one review comment appears,
 updated in place on every push instead of spamming the thread.
 
-> Pin a release tag such as `@v1.38`. The floating `@v1` tag still points at
+> Pin a release tag such as `@v1.39`. The floating `@v1` tag still points at
 > an early build, so it will not give you the current rules.
 
 ## What a real review looks like
@@ -103,6 +103,7 @@ catches something real in your repo, a star helps other people find it.
 | Min / max | Min and max shapes that raise, repeat or sort for nothing — `min()` / `max()` with no arguments which raises `TypeError`, `min(value, value)` passing the same value twice, `min(sorted(items))` sorting everything to read one end, `key=lambda item: item` identity keys, `min(a, b, default=0)` where `default=` with more than one argument raises `TypeError` (Python AST: MMX101–MMX105) |
 | Aggregation | Sum, any and all shapes that raise, repeat a default or build for nothing — `sum()` / `any()` / `all()` with no arguments which raises `TypeError`, `sum(items, 0)` spelling out the default start, `any([])` / `all(())` over an empty literal which is always `False` / `True`, `len([x for x in items if cond])` building a list only to count it, `any(item == value for item in items)` spelling out a membership test (Python AST: AGG101–AGG105) |
 | Lengths | Length shapes that raise, decide nothing or measure for nothing — `len()` with no argument or more than one which raises `TypeError`, `len(items) >= 0` / `len(items) < 0` which is always true / false, `len([1, 2, 3])` measuring a literal whose length is already known, `bool(len(items))` counting everything to ask whether anything is there, `len(sorted(items))` sorting everything only to count it (Python AST: LEN101–LEN105) |
+| Rounding | Rounding and absolute-value shapes that raise, repeat or measure for nothing — `round()` / `abs()` with the wrong number of arguments which raises `TypeError`, `round(value, 0)` spelling out zero decimal places, `abs(abs(value))` double absolute values, `abs(-5)` measuring a literal whose value is already known, `round(round(value))` rounding a whole number twice (Python AST: RND101–RND105) |
 | Error handling | Silent `except` handlers (body is only `pass`), raising a new exception inside a handler without `from`, catching `BaseException`, a `try` block that does nothing (Python AST: ERR001–ERR004) |
 | Complexity | Functions over 50 lines, over 5 arguments, nesting deeper than 3 levels, more than 5 returns, boolean flag parameters, nested or over-long comprehensions, lambdas assigned to a variable (Python AST: CPL001–CPL007; JS/TS via brace tracking) |
 | Imports | Wildcard imports, unused imports, imports inside a function or class instead of at the top of the module (Python AST: IMP001–IMP003) |
@@ -129,7 +130,7 @@ jobs:
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: taha080/ai-pr-reviewer-action@v1.38
+      - uses: taha080/ai-pr-reviewer-action@v1.39
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on: error        # error | warning | none
@@ -144,7 +145,7 @@ different `comment-marker` so each keeps its own comment instead of
 overwriting the other's:
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1.38
+      - uses: taha080/ai-pr-reviewer-action@v1.39
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           comment-marker: security-scan   # its own comment, updated in place
@@ -154,7 +155,7 @@ To silence rules you have deliberately decided not to enforce, pass their
 ids to `ignore-rules` (comma-separated, case-insensitive):
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1.38
+      - uses: taha080/ai-pr-reviewer-action@v1.39
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           ignore-rules: STY002, BUG003   # allow print() and TODO markers
@@ -165,7 +166,7 @@ ids to `ignore-rules` (comma-separated, case-insensitive):
 Add a `GROQ_API_KEY` repository secret and pass it in:
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1.38
+      - uses: taha080/ai-pr-reviewer-action@v1.39
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           groq-api-key: ${{ secrets.GROQ_API_KEY }}
@@ -417,6 +418,8 @@ Day 43 (19 Dec 2026): Python min/max rules shipped (MMX101–MMX105, 15 new test
 Day 44 (20 Dec 2026): Python aggregation rules shipped (AGG101–AGG105, 15 new tests, 561 passing) — `sum()` / `any()` / `all()` with no arguments raises `TypeError`, `sum(items, 0)` spells out the default start value (drop it), aggregating an empty literal such as `any([])` or `all(())` always gives the same `False` / `True` (and `sum([])` is always `0`), `len([x for x in items if cond])` builds a whole list only to count it (use `sum(1 for x in items if cond)`), and `any(item == value for item in items)` is a membership test spelled out (use `value in items`). The checks are AST-based and best-effort by design: only the bare `sum(...)` / `any(...)` / `all(...)` / `len(...)` names, AGG102 only a constant `0` start, AGG103 only an empty list, tuple or set literal as the sole argument, AGG104 only a list comprehension as the sole `len()` argument, and AGG105 only a single-generator expression with no conditions whose element is one `==` comparison against the loop variable. Shipped as PR #44 (rules + tests, all 3 checks green) and dogfooded on real PR #45: the action's own review comment flagged AGG101, AGG102, AGG103, AGG104 and AGG105 on the new examples/aggregation-example.py fixture (plus the expected TST001), and the PR was merged with all 3 checks green. Release v1.37 published the same day. Note: the v1 tag still points at the Day 2 code — the release edit page offers no way to move a tag, so @v1 users still get the old rules until the tag is moved with a git tag push (follow-up). Next: the next rule set, December's 2nd monthly project, or a first check for another language.
 
 Day 45 (21 Dec 2026): Python length rules shipped (LEN101–LEN105, 15 new tests, 576 passing) — `len()` with no argument or more than one raises `TypeError`, `len(items) >= 0` is always true and `len(items) < 0` is always false because a length is never negative, `len([1, 2, 3])` measures a literal whose length is already known (use the number directly), `bool(len(items))` counts everything only to ask whether anything is there (use `bool(items)`), and `len(sorted(items))` sorts everything only to count it (use `len(items)`). The checks are AST-based and best-effort by design: only the bare `len(...)` / `bool(...)` / `sorted(...)` names, LEN101 ignores starred arguments whose count cannot be known, LEN102 only a single comparison against the constant `0`, LEN103 only a string, bytes, list, tuple, set or dict literal as the sole argument, and LEN104 only `bool(...)` whose sole argument is a one-argument `len(...)` call. Shipped as PR #46 (rules + tests, all 3 checks green) and dogfooded on real PR #47: the action's own review comment flagged LEN101, LEN102, LEN103, LEN104 and LEN105 on the new examples/length-example.py fixture (plus the expected TST001), and the PR was merged with all 3 checks green. Release v1.38 published the same day. Note: the v1 tag still points at the Day 2 code — the release edit page offers no way to move a tag, so @v1 users still get the old rules until the tag is moved with a git tag push (follow-up). Next: the next rule set, December's 2nd monthly project, or a first check for another language.
+
+Day 46 (22 Dec 2026): Python rounding rules shipped (RND101–RND105, 15 new tests, 591 passing) — `round()` with no argument or more than two, or `abs()` with anything but one argument, raises `TypeError`, `round(value, 0)` spells out zero decimal places and keeps a float result (use `round(value)`), `abs(abs(value))` takes the absolute value twice when the inner result is already never negative, `abs(-5)` measures a literal whose absolute value is already known (use the number directly), and `round(round(value))` rounds a whole number a second time, which changes nothing. The checks are AST-based and best-effort by design: only the bare `round(...)` / `abs(...)` names, RND101 ignores starred arguments and keyword forms, RND102 only a constant `0` second argument, RND103/RND105 only one-argument inner calls, and RND104 only a plain or negated numeric literal. Shipped as PR #48 (rules + tests, all 3 checks green) and dogfooded on real PR #49: the action's own review comment flagged RND101, RND102, RND103, RND104 and RND105 on the new examples/rounding-example.py fixture (plus the expected TST001), and the PR was merged with all 3 checks green. Release v1.39 published the same day. Note: the v1 tag still points at the Day 2 code — the release edit page offers no way to move a tag, so @v1 users still get the old rules until the tag is moved with a git tag push (follow-up). Next: the next rule set, December's 2nd monthly project, or a first check for another language.
 
 ## License
 
