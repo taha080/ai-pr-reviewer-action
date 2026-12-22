@@ -5847,6 +5847,81 @@ def _check_lengths(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
     return findings
 
 
+def _check_rounding(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python rounding rules RND101–RND105 (AST-based).
+
+    RND101 (warning): ``round()`` with no argument or more than two,
+    or ``abs()`` with anything but one argument, raises
+    ``TypeError``. RND102 (info): ``round(value, 0)`` spells out
+    zero decimal places and keeps a float result; ``round(value)``
+    says the whole-number intent directly. RND103 (warning):
+    ``abs(abs(value))`` takes the absolute value twice — the inner
+    result is already never negative. RND104 (info):
+    ``abs(-5)`` / ``abs(5)`` measures a numeric literal whose
+    absolute value is already known. RND105 (info):
+    ``round(round(value))`` rounds a whole number a second time,
+    which changes nothing. Best-effort limits: only the bare
+    ``round`` / ``abs`` names; RND101 ignores starred arguments and
+    keyword forms, whose counts cannot be known here; RND102 only a
+    constant ``0`` second argument; RND103/RND105 only one-argument
+    inner calls; RND104 only a plain or negated numeric literal.
+    """
+    findings: list[Finding] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        if name not in ("round", "abs"):
+            continue
+        line = _real(getattr(node, "lineno", 0))
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        # RND101 — wrong number of arguments.
+        if not starred and not node.keywords:
+            bad = (name == "round" and len(node.args) not in (1, 2)) or \
+                  (name == "abs" and len(node.args) != 1)
+            if bad:
+                takes = "one or two" if name == "round" else "exactly one"
+                findings.append(Finding(changed.path, line, "warning", "RND101",
+                    f"{name}() with {len(node.args)} arguments raises TypeError — it takes {takes}.",
+                    f"Pass the value you want to {name}() directly."))
+        if name == "round" and len(node.args) == 2:
+            # RND102 — explicit zero decimal places.
+            places = node.args[1]
+            if isinstance(places, ast.Constant) and places.value == 0 \
+                    and not isinstance(places.value, bool):
+                findings.append(Finding(changed.path, line, "info", "RND102",
+                    "round(value, 0) spells out zero decimal places and keeps a float result.",
+                    "Use round(value) for a whole number."))
+        if len(node.args) == 1:
+            arg = node.args[0]
+            inner = isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) \
+                and arg.func.id == name and len(arg.args) == 1 and not arg.keywords
+            if inner and name == "abs":
+                findings.append(Finding(changed.path, line, "warning", "RND103",
+                    "abs(abs(...)) takes the absolute value twice — the inner result is already never negative.",
+                    "Use a single abs(...) call."))
+            if inner and name == "round":
+                findings.append(Finding(changed.path, line, "info", "RND105",
+                    "round(round(...)) rounds a whole number a second time, which changes nothing.",
+                    "Use a single round(...) call."))
+            if name == "abs":
+                # RND104 — absolute value of a numeric literal.
+                value = None
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, (int, float)) \
+                        and not isinstance(arg.value, bool):
+                    value = abs(arg.value)
+                elif isinstance(arg, ast.UnaryOp) and isinstance(arg.op, ast.USub) \
+                        and isinstance(arg.operand, ast.Constant) \
+                        and isinstance(arg.operand.value, (int, float)) \
+                        and not isinstance(arg.operand.value, bool):
+                    value = abs(arg.operand.value)
+                if value is not None:
+                    findings.append(Finding(changed.path, line, "info", "RND104",
+                        f"abs() of a literal is always {value}.",
+                        f"Use {value} directly, or measure the real value."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -6033,6 +6108,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_min_max(tree, changed, _real))
     findings.extend(_check_aggregation(tree, changed, _real))
     findings.extend(_check_lengths(tree, changed, _real))
+    findings.extend(_check_rounding(tree, changed, _real))
     return findings
 
 
