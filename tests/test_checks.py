@@ -6815,5 +6815,72 @@ class TestLengthRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+
+class TestRoundingRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_round_no_args_flagged(self):
+        flagged = self._flagged("def value():\n    return round()\n", "RND101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_abs_two_args_flagged(self):
+        self.assertEqual(len(self._flagged("def value(a, b):\n    return abs(a, b)\n", "RND101")), 1)
+
+    def test_round_two_args_not_flagged_rnd101(self):
+        self.assertEqual(self._flagged("def value(price):\n    return round(price, 2)\n", "RND101"), [])
+
+    def test_round_starred_not_flagged_rnd101(self):
+        self.assertEqual(self._flagged("def value(args):\n    return round(*args)\n", "RND101"), [])
+
+    def test_round_zero_places_flagged(self):
+        flagged = self._flagged("def value(price):\n    return round(price, 0)\n", "RND102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_round_two_places_not_flagged_rnd102(self):
+        self.assertEqual(self._flagged("def value(price):\n    return round(price, 2)\n", "RND102"), [])
+
+    def test_double_abs_flagged(self):
+        flagged = self._flagged("def value(change):\n    return abs(abs(change))\n", "RND103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_single_abs_not_flagged_rnd103(self):
+        self.assertEqual(self._flagged("def value(change):\n    return abs(change)\n", "RND103"), [])
+
+    def test_abs_negative_literal_flagged(self):
+        flagged = self._flagged("def value():\n    return abs(-5)\n", "RND104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+        self.assertIn("always 5", flagged[0].message)
+
+    def test_abs_positive_literal_flagged(self):
+        self.assertEqual(len(self._flagged("def value():\n    return abs(2.5)\n", "RND104")), 1)
+
+    def test_abs_variable_not_flagged_rnd104(self):
+        self.assertEqual(self._flagged("def value(change):\n    return abs(change)\n", "RND104"), [])
+
+    def test_double_round_flagged(self):
+        flagged = self._flagged("def value(price):\n    return round(round(price))\n", "RND105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_round_with_places_not_flagged_rnd105(self):
+        self.assertEqual(self._flagged("def value(price):\n    return round(round(price, 2))\n", "RND105"), [])
+
+    def test_single_round_not_flagged_rnd105(self):
+        self.assertEqual(self._flagged("def value(price):\n    return round(price)\n", "RND105"), [])
+
+    def test_clean_rounding_flags_nothing(self):
+        body = "def value(price, change):\n    return round(price, 2), abs(change)\n"
+        for rule in ("RND101", "RND102", "RND103", "RND104", "RND105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
