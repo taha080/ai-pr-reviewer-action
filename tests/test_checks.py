@@ -6882,5 +6882,72 @@ class TestRoundingRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+
+class TestDivisionRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_divide_by_zero_flagged(self):
+        flagged = self._flagged("def value(total):\n    return total / 0\n", "DIV101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_modulo_by_zero_flagged(self):
+        self.assertEqual(len(self._flagged("def value(total):\n    return total % 0\n", "DIV101")), 1)
+
+    def test_divmod_by_zero_flagged(self):
+        self.assertEqual(len(self._flagged("def value(total):\n    return divmod(total, 0)\n", "DIV101")), 1)
+
+    def test_divide_by_variable_not_flagged_div101(self):
+        self.assertEqual(self._flagged("def value(total, count):\n    return total / count\n", "DIV101"), [])
+
+    def test_divmod_one_arg_flagged(self):
+        flagged = self._flagged("def value(total):\n    return divmod(total)\n", "DIV102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_divmod_two_args_not_flagged_div102(self):
+        self.assertEqual(self._flagged("def value(total, count):\n    return divmod(total, count)\n", "DIV102"), [])
+
+    def test_divmod_starred_not_flagged_div102(self):
+        self.assertEqual(self._flagged("def value(args):\n    return divmod(*args)\n", "DIV102"), [])
+
+    def test_int_of_division_flagged(self):
+        flagged = self._flagged("def value(total, count):\n    return int(total / count)\n", "DIV103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_floor_division_not_flagged_div103(self):
+        self.assertEqual(self._flagged("def value(total, count):\n    return total // count\n", "DIV103"), [])
+
+    def test_quotient_remainder_pair_flagged(self):
+        flagged = self._flagged("def value(total, count):\n    return total // count, total % count\n", "DIV104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_mismatched_pair_not_flagged_div104(self):
+        body = "def value(total, count, other):\n    return total // count, total % other\n"
+        self.assertEqual(self._flagged(body, "DIV104"), [])
+
+    def test_self_modulo_flagged(self):
+        flagged = self._flagged("def value(total):\n    return total % total\n", "DIV105")
+        self.assertEqual(len(flagged), 1)
+        self.assertIn("always 0", flagged[0].message)
+
+    def test_self_division_flagged(self):
+        self.assertEqual(len(self._flagged("def value(total):\n    return total / total\n", "DIV105")), 1)
+
+    def test_call_self_division_not_flagged_div105(self):
+        self.assertEqual(self._flagged("def value(load):\n    return load() / load()\n", "DIV105"), [])
+
+    def test_clean_division_flags_nothing(self):
+        body = "def value(total, count):\n    return divmod(total, count)\n"
+        for rule in ("DIV101", "DIV102", "DIV103", "DIV104", "DIV105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()

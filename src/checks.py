@@ -5921,6 +5921,96 @@ def _check_rounding(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]
                         f"Use {value} directly, or measure the real value."))
     return findings
 
+def _check_division(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python division rules DIV101–DIV105 (AST-based).
+
+    DIV101 (warning): dividing, floor-dividing or taking a remainder
+    by a literal ``0`` — ``total / 0``, ``total // 0``,
+    ``total % 0`` and ``divmod(total, 0)`` all raise
+    ``ZeroDivisionError``. DIV102 (warning): ``divmod()`` with
+    anything but two arguments raises ``TypeError``. DIV103 (info):
+    ``int(total / count)`` truncates toward zero and routes through
+    a float, so large values can lose precision; ``total // count``
+    says floor division directly when that is the intent. DIV104
+    (info): ``(total // count, total % count)`` computes the pair
+    ``divmod(total, count)`` already returns, evaluating each side
+    twice. DIV105 (info): ``total / total``, ``total // total`` and
+    ``total % total`` have a fixed result (1.0, 1 and 0) and still
+    raise when the value is zero. Best-effort limits: DIV101 only a
+    plain ``0`` / ``0.0`` constant divisor; DIV102 ignores starred
+    arguments and keyword forms; DIV103 only the bare ``int(...)``
+    name around a single ``/``; DIV104/DIV105 only identical simple
+    name, attribute or subscript expressions, so calls such as
+    ``load() / load()`` are left alone.
+    """
+    findings: list[Finding] = []
+
+    def _is_zero(expr: ast.expr) -> bool:
+        return isinstance(expr, ast.Constant) \
+            and isinstance(expr.value, (int, float)) \
+            and not isinstance(expr.value, bool) and expr.value == 0
+
+    def _simple(expr: ast.expr) -> bool:
+        return isinstance(expr, (ast.Name, ast.Attribute, ast.Subscript))
+
+    def _same(left: ast.expr, right: ast.expr) -> bool:
+        return _simple(left) and _simple(right) \
+            and ast.dump(left) == ast.dump(right)
+
+    for node in ast.walk(tree):
+        line = _real(getattr(node, "lineno", 0))
+        if isinstance(node, ast.BinOp) and isinstance(
+                node.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+            symbol = {ast.Div: "/", ast.FloorDiv: "//", ast.Mod: "%"}[type(node.op)]
+            # DIV101 — literal zero divisor.
+            if _is_zero(node.right):
+                findings.append(Finding(changed.path, line, "warning", "DIV101",
+                    f"Dividing by a literal 0 with '{symbol}' raises ZeroDivisionError.",
+                    "Guard the divisor, or divide by the real count."))
+            # DIV105 — same simple value on both sides.
+            elif _same(node.left, node.right):
+                fixed = "0" if isinstance(node.op, ast.Mod) else \
+                    "1.0" if isinstance(node.op, ast.Div) else "1"
+                findings.append(Finding(changed.path, line, "info", "DIV105",
+                    f"'{symbol}' with the same value on both sides is always {fixed} "
+                    "when it does not raise on zero.",
+                    f"Use {fixed} directly, or divide the real values."))
+        if isinstance(node, ast.Tuple) and len(node.elts) == 2:
+            # DIV104 — (a // b, a % b) spelled out instead of divmod(a, b).
+            first, second = node.elts
+            if isinstance(first, ast.BinOp) and isinstance(first.op, ast.FloorDiv) \
+                    and isinstance(second, ast.BinOp) \
+                    and isinstance(second.op, ast.Mod) \
+                    and _same(first.left, second.left) \
+                    and _same(first.right, second.right):
+                findings.append(Finding(changed.path, line, "info", "DIV104",
+                    "A (value // divisor, value % divisor) pair is what divmod() returns.",
+                    "Use divmod(value, divisor) so each side is evaluated once."))
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        if name == "divmod":
+            starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+            # DIV102 — wrong number of arguments.
+            if not starred and not node.keywords and len(node.args) != 2:
+                findings.append(Finding(changed.path, line, "warning", "DIV102",
+                    f"divmod() with {len(node.args)} arguments raises TypeError — it takes exactly two.",
+                    "Pass the value and the divisor to divmod()."))
+            # DIV101 — divmod by a literal zero.
+            elif len(node.args) == 2 and _is_zero(node.args[1]):
+                findings.append(Finding(changed.path, line, "warning", "DIV101",
+                    "divmod() by a literal 0 raises ZeroDivisionError.",
+                    "Guard the divisor, or use the real count."))
+        # DIV103 — int(a / b) truncation through a float.
+        if name == "int" and len(node.args) == 1 and not node.keywords \
+                and isinstance(node.args[0], ast.BinOp) \
+                and isinstance(node.args[0].op, ast.Div):
+            findings.append(Finding(changed.path, line, "info", "DIV103",
+                "int(a / b) truncates toward zero and routes through a float, "
+                "so large values can lose precision.",
+                "Use a // b for floor division, or keep int() only if truncation is intended."))
+    return findings
+
 
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
@@ -6109,6 +6199,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_aggregation(tree, changed, _real))
     findings.extend(_check_lengths(tree, changed, _real))
     findings.extend(_check_rounding(tree, changed, _real))
+    findings.extend(_check_division(tree, changed, _real))
     return findings
 
 
