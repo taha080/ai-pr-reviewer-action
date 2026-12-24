@@ -6949,5 +6949,71 @@ class TestDivisionRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+
+class TestPowerRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_pow_one_arg_flagged(self):
+        flagged = self._flagged("def value(base):\n    return pow(base)\n", "POW101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_pow_two_and_three_args_not_flagged_pow101(self):
+        self.assertEqual(self._flagged("def value(base, exp, mod):\n    return pow(base, exp), pow(base, exp, mod)\n", "POW101"), [])
+
+    def test_pow_starred_not_flagged_pow101(self):
+        self.assertEqual(self._flagged("def value(args):\n    return pow(*args)\n", "POW101"), [])
+
+    def test_zero_negative_power_flagged(self):
+        flagged = self._flagged("def value():\n    return 0 ** -1\n", "POW102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_pow_zero_negative_flagged(self):
+        self.assertEqual(len(self._flagged("def value():\n    return pow(0, -2)\n", "POW102")), 1)
+
+    def test_zero_positive_power_not_flagged_pow102(self):
+        self.assertEqual(self._flagged("def value():\n    return 0 ** 2\n", "POW102"), [])
+
+    def test_half_power_flagged(self):
+        flagged = self._flagged("def value(area):\n    return area ** 0.5\n", "POW103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_pow_half_flagged(self):
+        self.assertEqual(len(self._flagged("def value(area):\n    return pow(area, 0.5)\n", "POW103")), 1)
+
+    def test_square_power_not_flagged_pow103(self):
+        self.assertEqual(self._flagged("def value(side):\n    return side ** 2\n", "POW103"), [])
+
+    def test_nested_power_flagged(self):
+        flagged = self._flagged("def value(base, a, b):\n    return (base ** a) ** b\n", "POW104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_single_power_not_flagged_pow104(self):
+        self.assertEqual(self._flagged("def value(base, exp):\n    return base ** exp\n", "POW104"), [])
+
+    def test_one_to_power_flagged(self):
+        flagged = self._flagged("def value(exp):\n    return 1 ** exp\n", "POW105")
+        self.assertEqual(len(flagged), 1)
+        self.assertIn("always 1", flagged[0].message)
+
+    def test_pow_one_flagged(self):
+        self.assertEqual(len(self._flagged("def value(exp):\n    return pow(1, exp)\n", "POW105")), 1)
+
+    def test_real_base_not_flagged_pow105(self):
+        self.assertEqual(self._flagged("def value(base, exp):\n    return base ** exp\n", "POW105"), [])
+
+    def test_clean_power_flags_nothing(self):
+        body = "def value(base, exp, mod):\n    return pow(base, exp, mod)\n"
+        for rule in ("POW101", "POW102", "POW103", "POW104", "POW105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
