@@ -6011,6 +6011,70 @@ def _check_division(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]
                 "Use a // b for floor division, or keep int() only if truncation is intended."))
     return findings
 
+def _check_powers(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python power rules POW101–POW105 (AST-based).
+
+    POW101 (warning): ``pow()`` with anything but two or three
+    arguments raises ``TypeError``. POW102 (warning): ``0 ** -1``
+    and ``pow(0, -1)`` raise ``ZeroDivisionError``. POW103 (info):
+    ``value ** 0.5`` / ``pow(value, 0.5)`` is a square root spelled
+    as a power; ``math.sqrt(value)`` says it directly. POW104
+    (info): ``(value ** a) ** b`` nests one power inside another,
+    hiding the combined exponent. POW105 (info): ``1 ** value``
+    and ``pow(1, value)`` are always 1. Best-effort limits: only
+    the bare ``pow`` name; POW101 ignores starred arguments and
+    keyword forms; POW102 only a literal zero base with a negated
+    numeric literal exponent; POW103 only a constant ``0.5``
+    exponent; POW104 only a ``**`` whose base is itself a ``**``;
+    POW105 only a literal ``1`` / ``1.0`` base.
+    """
+    findings: list[Finding] = []
+
+    def _number(expr):
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, (int, float)) \
+                and not isinstance(expr.value, bool):
+            return expr.value
+        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub) \
+                and isinstance(expr.operand, ast.Constant) \
+                and isinstance(expr.operand.value, (int, float)) \
+                and not isinstance(expr.operand.value, bool):
+            return -expr.operand.value
+        return None
+
+    def _check_pair(base, exponent, line):
+        base_value, exp_value = _number(base), _number(exponent)
+        if base_value == 0 and exp_value is not None and exp_value < 0:
+            findings.append(Finding(changed.path, line, "warning", "POW102",
+                "Zero to a negative power raises ZeroDivisionError.",
+                "Guard the base, or use the real base value."))
+        elif exp_value == 0.5:
+            findings.append(Finding(changed.path, line, "info", "POW103",
+                "A 0.5 power is a square root spelled as an exponent.",
+                "Use math.sqrt(value) so the intent is clear."))
+        elif base_value == 1:
+            findings.append(Finding(changed.path, line, "info", "POW105",
+                "1 to any power is always 1.",
+                "Use 1 directly, or raise the real base."))
+
+    for node in ast.walk(tree):
+        line = _real(getattr(node, "lineno", 0))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            _check_pair(node.left, node.right, line)
+            if isinstance(node.left, ast.BinOp) and isinstance(node.left.op, ast.Pow):
+                findings.append(Finding(changed.path, line, "info", "POW104",
+                    "A power nested inside another power hides the combined exponent.",
+                    "Combine the exponents, or name the inner result first."))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id == "pow":
+            starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+            if not starred and not node.keywords and len(node.args) not in (2, 3):
+                findings.append(Finding(changed.path, line, "warning", "POW101",
+                    f"pow() with {len(node.args)} arguments raises TypeError — it takes two or three.",
+                    "Pass the base and exponent to pow()."))
+            elif len(node.args) >= 2:
+                _check_pair(node.args[0], node.args[1], line)
+    return findings
+
 
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
@@ -6200,6 +6264,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_lengths(tree, changed, _real))
     findings.extend(_check_rounding(tree, changed, _real))
     findings.extend(_check_division(tree, changed, _real))
+    findings.extend(_check_powers(tree, changed, _real))
     return findings
 
 
