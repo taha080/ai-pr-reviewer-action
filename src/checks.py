@@ -6076,6 +6076,92 @@ def _check_powers(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
     return findings
 
 
+def _check_conversions(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python conversion rules CNV101–CNV105 (AST-based).
+
+    CNV101 (warning): ``int()`` with more than two arguments, or
+    ``float()`` / ``bool()`` with more than one, or ``str()`` with
+    more than three, raises ``TypeError``. CNV102 (warning):
+    ``int("not-a-number")`` and ``float("1.2.3")`` raise
+    ``ValueError`` because the literal text cannot be parsed.
+    CNV103 (info): ``int(int(value))`` converts a value that is
+    already converted. CNV104 (info): ``bool([])`` / ``bool(0)``
+    tests a literal whose truth value is already known. CNV105
+    (info): ``int(3.9)`` / ``float(3)`` / ``str(42)`` converts a
+    numeric literal whose result is already known. Best-effort
+    limits: only the bare ``int`` / ``float`` / ``str`` / ``bool``
+    names; CNV101 ignores starred arguments and keyword forms;
+    CNV102 only a single string-literal argument; CNV103 only the
+    same converter nested directly inside itself; CNV104 only a
+    constant or container literal; CNV105 only a plain or negated
+    numeric literal.
+    """
+    findings: list[Finding] = []
+    max_args = {"int": 2, "float": 1, "bool": 1, "str": 3}
+
+    def _numeric(expr):
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, (int, float)) \
+                and not isinstance(expr.value, bool):
+            return expr.value
+        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub) \
+                and isinstance(expr.operand, ast.Constant) \
+                and isinstance(expr.operand.value, (int, float)) \
+                and not isinstance(expr.operand.value, bool):
+            return -expr.operand.value
+        return None
+
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        if name not in max_args:
+            continue
+        line = _real(getattr(node, "lineno", 0))
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        # CNV101 — too many arguments.
+        if not starred and not node.keywords and len(node.args) > max_args[name]:
+            findings.append(Finding(changed.path, line, "warning", "CNV101",
+                f"{name}() with {len(node.args)} arguments raises TypeError — "
+                f"it takes at most {max_args[name]}.",
+                f"Pass only the value to convert to {name}()."))
+            continue
+        if len(node.args) != 1 or node.keywords:
+            continue
+        arg = node.args[0]
+        # CNV103 — same converter nested inside itself.
+        if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) \
+                and arg.func.id == name and len(arg.args) == 1 and not arg.keywords:
+            findings.append(Finding(changed.path, line, "info", "CNV103",
+                f"{name}({name}(...)) converts a value that is already converted.",
+                f"Drop the outer {name}() call."))
+            continue
+        # CNV102 — unparseable numeric text literal.
+        if name in ("int", "float") and isinstance(arg, ast.Constant) \
+                and isinstance(arg.value, str):
+            try:
+                int(arg.value) if name == "int" else float(arg.value)
+            except ValueError:
+                findings.append(Finding(changed.path, line, "warning", "CNV102",
+                    f"{name}({arg.value!r}) raises ValueError — the text is not a number.",
+                    "Convert the real numeric text, or guard the parse."))
+            continue
+        # CNV104 — bool() of a literal with a known truth value.
+        if name == "bool" and isinstance(
+                arg, (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)):
+            known = bool(arg.value) if isinstance(arg, ast.Constant) else bool(
+                arg.keys if isinstance(arg, ast.Dict) else arg.elts)
+            findings.append(Finding(changed.path, line, "info", "CNV104",
+                f"bool() of this literal is always {known}.",
+                f"Use {known} directly, or test the real value."))
+            continue
+        # CNV105 — conversion of a numeric literal.
+        if name in ("int", "float", "str") and _numeric(arg) is not None:
+            findings.append(Finding(changed.path, line, "info", "CNV105",
+                f"{name}() of a numeric literal has a result that is already known.",
+                "Write the converted value directly, or convert the real value."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -6265,6 +6351,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_rounding(tree, changed, _real))
     findings.extend(_check_division(tree, changed, _real))
     findings.extend(_check_powers(tree, changed, _real))
+    findings.extend(_check_conversions(tree, changed, _real))
     return findings
 
 
