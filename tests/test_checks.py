@@ -7015,5 +7015,71 @@ class TestPowerRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestConversionRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_int_three_args_flagged(self):
+        flagged = self._flagged("def value(text, extra):\n    return int(text, 10, extra)\n", "CNV101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_float_two_args_flagged(self):
+        self.assertEqual(len(self._flagged("def value(text, extra):\n    return float(text, extra)\n", "CNV101")), 1)
+
+    def test_valid_arg_counts_not_flagged_cnv101(self):
+        body = "def value(text):\n    return int(text, 16), float(text), bool(text), str(text)\n"
+        self.assertEqual(self._flagged(body, "CNV101"), [])
+
+    def test_int_bad_text_flagged(self):
+        flagged = self._flagged("def value():\n    return int('not-a-number')\n", "CNV102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_float_bad_text_flagged(self):
+        self.assertEqual(len(self._flagged("def value():\n    return float('1.2.3')\n", "CNV102")), 1)
+
+    def test_good_numeric_text_not_flagged_cnv102(self):
+        self.assertEqual(self._flagged("def value():\n    return int('42'), float('1.5')\n", "CNV102"), [])
+
+    def test_double_int_flagged(self):
+        flagged = self._flagged("def value(raw):\n    return int(int(raw))\n", "CNV103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_double_str_flagged(self):
+        self.assertEqual(len(self._flagged("def value(raw):\n    return str(str(raw))\n", "CNV103")), 1)
+
+    def test_mixed_conversion_not_flagged_cnv103(self):
+        self.assertEqual(self._flagged("def value(raw):\n    return str(int(raw))\n", "CNV103"), [])
+
+    def test_bool_empty_list_flagged(self):
+        flagged = self._flagged("def value():\n    return bool([])\n", "CNV104")
+        self.assertEqual(len(flagged), 1)
+        self.assertIn("always False", flagged[0].message)
+
+    def test_bool_zero_flagged(self):
+        self.assertEqual(len(self._flagged("def value():\n    return bool(0)\n", "CNV104")), 1)
+
+    def test_bool_variable_not_flagged_cnv104(self):
+        self.assertEqual(self._flagged("def value(items):\n    return bool(items)\n", "CNV104"), [])
+
+    def test_int_float_literal_flagged(self):
+        flagged = self._flagged("def value():\n    return int(3.9)\n", "CNV105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_str_numeric_literal_flagged(self):
+        self.assertEqual(len(self._flagged("def value():\n    return str(42)\n", "CNV105")), 1)
+
+    def test_clean_conversion_flags_nothing(self):
+        body = "def value(text):\n    return int(text, 16)\n"
+        for rule in ("CNV101", "CNV102", "CNV103", "CNV104", "CNV105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
