@@ -6162,6 +6162,87 @@ def _check_conversions(tree: ast.AST, changed: ChangedFile, _real) -> list[Findi
     return findings
 
 
+def _check_attributes(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python attribute-access rules ATR101–ATR105 (AST-based).
+
+    ATR101 (warning): ``getattr()`` takes two or three arguments,
+    ``hasattr()`` and ``delattr()`` take two, and ``setattr()``
+    takes three — any other count raises ``TypeError``. ATR102
+    (warning): a non-string literal attribute name such as
+    ``getattr(record, 123)`` raises ``TypeError`` because the name
+    must be a string. ATR103 (info): ``getattr(record, "name")``
+    with a literal name and no default is just ``record.name``.
+    ATR104 (info): ``setattr(record, "name", value)`` and
+    ``delattr(record, "name")`` with a literal name are just
+    ``record.name = value`` and ``del record.name``. ATR105
+    (warning): an empty attribute name such as
+    ``getattr(record, "")`` can never match a real attribute, so
+    it raises ``AttributeError`` (or returns the default) and
+    ``hasattr(record, "")`` is always ``False``. Best-effort
+    limits: only the bare ``getattr`` / ``hasattr`` / ``setattr`` /
+    ``delattr`` names; ATR101 ignores starred arguments and
+    keyword forms; ATR102 only a constant name argument; ATR103
+    and ATR104 only a literal name that is a valid identifier;
+    ATR105 only the empty-string literal.
+    """
+    findings: list[Finding] = []
+    arg_counts = {"getattr": (2, 3), "hasattr": (2, 2),
+                  "setattr": (3, 3), "delattr": (2, 2)}
+
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        if name not in arg_counts:
+            continue
+        line = _real(getattr(node, "lineno", 0))
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        low, high = arg_counts[name]
+        # ATR101 — wrong argument count.
+        if not starred and not node.keywords and not low <= len(node.args) <= high:
+            wanted = str(low) if low == high else f"{low} or {high}"
+            findings.append(Finding(changed.path, line, "warning", "ATR101",
+                f"{name}() with {len(node.args)} arguments raises TypeError — "
+                f"it takes {wanted}.",
+                f"Pass the object, the attribute name"
+                f"{', and the value' if name == 'setattr' else ''} to {name}()."))
+            continue
+        if len(node.args) < 2 or node.keywords:
+            continue
+        attr = node.args[1]
+        # ATR102 — non-string literal attribute name.
+        if isinstance(attr, ast.Constant) and not isinstance(attr.value, str):
+            findings.append(Finding(changed.path, line, "warning", "ATR102",
+                f"{name}() with the attribute name {attr.value!r} raises "
+                f"TypeError — the name must be a string.",
+                "Pass the attribute name as a string."))
+            continue
+        if not (isinstance(attr, ast.Constant) and isinstance(attr.value, str)):
+            continue
+        # ATR105 — empty attribute name.
+        if attr.value == "":
+            findings.append(Finding(changed.path, line, "warning", "ATR105",
+                f"{name}() with an empty attribute name can never match "
+                f"a real attribute.",
+                "Pass the real attribute name."))
+            continue
+        if not attr.value.isidentifier():
+            continue
+        # ATR103 — getattr with a literal name and no default.
+        if name == "getattr" and len(node.args) == 2:
+            findings.append(Finding(changed.path, line, "info", "ATR103",
+                f'getattr(..., "{attr.value}") with no default is just '
+                f"direct attribute access.",
+                f"Use .{attr.value} directly."))
+        # ATR104 — setattr/delattr with a literal name.
+        elif name in ("setattr", "delattr"):
+            findings.append(Finding(changed.path, line, "info", "ATR104",
+                f'{name}(..., "{attr.value}") with a literal name is just '
+                f"direct attribute access.",
+                f"Use .{attr.value} directly."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -6352,6 +6433,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_division(tree, changed, _real))
     findings.extend(_check_powers(tree, changed, _real))
     findings.extend(_check_conversions(tree, changed, _real))
+    findings.extend(_check_attributes(tree, changed, _real))
     return findings
 
 
