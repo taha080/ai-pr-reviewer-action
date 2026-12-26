@@ -7081,5 +7081,72 @@ class TestConversionRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestAttributeRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_getattr_one_arg_flagged(self):
+        flagged = self._flagged("def value(record):\n    return getattr(record)\n", "ATR101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_setattr_two_args_flagged(self):
+        self.assertEqual(len(self._flagged("def value(record):\n    return setattr(record, 'name')\n", "ATR101")), 1)
+
+    def test_valid_arg_counts_not_flagged_atr101(self):
+        body = "def value(record, field):\n    return getattr(record, field, None), hasattr(record, field)\n"
+        self.assertEqual(self._flagged(body, "ATR101"), [])
+
+    def test_numeric_name_flagged(self):
+        flagged = self._flagged("def value(record):\n    return getattr(record, 123, None)\n", "ATR102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_none_name_flagged(self):
+        self.assertEqual(len(self._flagged("def value(record):\n    return hasattr(record, None)\n", "ATR102")), 1)
+
+    def test_string_name_not_flagged_atr102(self):
+        self.assertEqual(self._flagged("def value(record, field):\n    return getattr(record, field, None)\n", "ATR102"), [])
+
+    def test_literal_getattr_flagged(self):
+        flagged = self._flagged("def value(record):\n    return getattr(record, 'name')\n", "ATR103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_getattr_with_default_not_flagged_atr103(self):
+        self.assertEqual(self._flagged("def value(record):\n    return getattr(record, 'name', None)\n", "ATR103"), [])
+
+    def test_dynamic_getattr_not_flagged_atr103(self):
+        self.assertEqual(self._flagged("def value(record, field):\n    return getattr(record, field)\n", "ATR103"), [])
+
+    def test_literal_setattr_flagged(self):
+        flagged = self._flagged("def value(record, name):\n    setattr(record, 'name', name)\n    return record\n", "ATR104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_literal_delattr_flagged(self):
+        self.assertEqual(len(self._flagged("def value(record):\n    delattr(record, 'name')\n    return record\n", "ATR104")), 1)
+
+    def test_dynamic_setattr_not_flagged_atr104(self):
+        body = "def value(record, field, name):\n    setattr(record, field, name)\n    return record\n"
+        self.assertEqual(self._flagged(body, "ATR104"), [])
+
+    def test_empty_getattr_name_flagged(self):
+        flagged = self._flagged("def value(record):\n    return getattr(record, '', None)\n", "ATR105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_empty_hasattr_name_flagged(self):
+        self.assertEqual(len(self._flagged("def value(record):\n    return hasattr(record, '')\n", "ATR105")), 1)
+
+    def test_clean_attribute_flags_nothing(self):
+        body = "def value(record, field):\n    return getattr(record, field, None)\n"
+        for rule in ("ATR101", "ATR102", "ATR103", "ATR104", "ATR105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
