@@ -6243,6 +6243,96 @@ def _check_attributes(tree: ast.AST, changed: ChangedFile, _real) -> list[Findin
     return findings
 
 
+def _check_type_checks(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python type-check rules TYC101–TYC105 (AST-based).
+
+    TYC101 (warning): ``isinstance()`` and ``issubclass()`` take two
+    arguments and ``callable()`` takes one, while ``type()`` takes
+    one or three — any other count raises ``TypeError``. TYC102
+    (warning): the class argument of ``isinstance()`` /
+    ``issubclass()`` must be a type or a tuple of types, so a
+    literal such as ``isinstance(value, 123)`` or a list such as
+    ``isinstance(value, [int, str])`` raises ``TypeError``. TYC103
+    (warning): ``isinstance(value, ())`` with an empty tuple of
+    classes is always ``False``. TYC104 (info): the same class
+    twice in the tuple, such as ``isinstance(value, (int, str,
+    int))``, checks nothing extra the second time. TYC105 (info):
+    ``isinstance(value, object)`` and ``issubclass(cls, object)``
+    are always ``True`` because every class derives from
+    ``object``. Best-effort limits: only the bare ``isinstance`` /
+    ``issubclass`` / ``callable`` / ``type`` names; TYC101 ignores
+    starred arguments and keyword forms; TYC102 only a literal,
+    list, set or dict class argument, or such an element inside a
+    tuple; TYC103 only the empty tuple literal; TYC104 only
+    repeated bare class names inside a tuple; TYC105
+    only the bare ``object`` name, alone or as the only tuple
+    element.
+    """
+    findings: list[Finding] = []
+    arg_counts = {"isinstance": (2, 2), "issubclass": (2, 2),
+                  "callable": (1, 1)}
+
+    def _bad_class_arg(node: ast.AST) -> bool:
+        if isinstance(node, (ast.Constant, ast.List, ast.Set, ast.Dict)):
+            return True
+        if isinstance(node, ast.Tuple):
+            return any(_bad_class_arg(elt) for elt in node.elts)
+        return False
+
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        if name not in arg_counts and name != "type":
+            continue
+        line = _real(getattr(node, "lineno", 0))
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        if not starred and not node.keywords:
+            if name == "type":
+                valid = len(node.args) in (1, 3)
+                wanted = "1 or 3"
+            else:
+                low, high = arg_counts[name]
+                valid = low <= len(node.args) <= high
+                wanted = str(low)
+            if not valid:
+                findings.append(Finding(changed.path, line, "warning", "TYC101",
+                    f"{name}() with {len(node.args)} arguments raises "
+                    f"TypeError — it takes {wanted}.",
+                    f"Pass {wanted} argument(s) to {name}()."))
+                continue
+        if name not in ("isinstance", "issubclass") or len(node.args) != 2 \
+                or node.keywords:
+            continue
+        classes = node.args[1]
+        if isinstance(classes, ast.Tuple) and not classes.elts:
+            findings.append(Finding(changed.path, line, "warning", "TYC103",
+                f"{name}(..., ()) with an empty tuple of classes is "
+                f"always False.",
+                "Pass the class or classes to check against."))
+        elif _bad_class_arg(classes):
+            findings.append(Finding(changed.path, line, "warning", "TYC102",
+                f"{name}() with a non-type class argument raises "
+                f"TypeError — it must be a type or a tuple of types.",
+                "Pass a type, or a tuple of types, as the second argument."))
+        elif isinstance(classes, ast.Tuple) and len(
+                [elt.id for elt in classes.elts if isinstance(elt, ast.Name)]) != len(
+                {elt.id for elt in classes.elts if isinstance(elt, ast.Name)}):
+            findings.append(Finding(changed.path, line, "info", "TYC104",
+                f"{name}() with the same class twice in its tuple "
+                f"checks nothing extra the second time.",
+                "List each class once."))
+        elif (isinstance(classes, ast.Name) and classes.id == "object") or (
+                isinstance(classes, ast.Tuple) and len(classes.elts) == 1
+                and isinstance(classes.elts[0], ast.Name)
+                and classes.elts[0].id == "object"):
+            findings.append(Finding(changed.path, line, "info", "TYC105",
+                f"{name}(..., object) is always True — every class "
+                f"derives from object.",
+                "Check against the specific class you mean."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -6434,6 +6524,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_powers(tree, changed, _real))
     findings.extend(_check_conversions(tree, changed, _real))
     findings.extend(_check_attributes(tree, changed, _real))
+    findings.extend(_check_type_checks(tree, changed, _real))
     return findings
 
 
