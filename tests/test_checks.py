@@ -7148,5 +7148,71 @@ class TestAttributeRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestTypeCheckRules(unittest.TestCase):
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_isinstance_one_arg_flagged(self):
+        flagged = self._flagged("def value(item):\n    return isinstance(item)\n", "TYC101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_callable_two_args_flagged(self):
+        self.assertEqual(len(self._flagged("def value(item):\n    return callable(item, item)\n", "TYC101")), 1)
+
+    def test_type_two_args_flagged(self):
+        self.assertEqual(len(self._flagged("def value(item):\n    return type(item, item)\n", "TYC101")), 1)
+
+    def test_valid_arg_counts_not_flagged_tyc101(self):
+        body = "def value(item):\n    return isinstance(item, str), callable(item), type(item)\n"
+        self.assertEqual(self._flagged(body, "TYC101"), [])
+
+    def test_numeric_class_flagged(self):
+        flagged = self._flagged("def value(item):\n    return isinstance(item, 123)\n", "TYC102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_list_of_classes_flagged(self):
+        self.assertEqual(len(self._flagged("def value(item):\n    return isinstance(item, [int, str])\n", "TYC102")), 1)
+
+    def test_constant_inside_tuple_flagged(self):
+        self.assertEqual(len(self._flagged("def value(item):\n    return isinstance(item, (int, 'str'))\n", "TYC102")), 1)
+
+    def test_empty_tuple_flagged(self):
+        flagged = self._flagged("def value(item):\n    return isinstance(item, ())\n", "TYC103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_nonempty_tuple_not_flagged_tyc103(self):
+        self.assertEqual(self._flagged("def value(item):\n    return isinstance(item, (int, str))\n", "TYC103"), [])
+
+    def test_duplicate_class_flagged(self):
+        flagged = self._flagged("def value(item):\n    return isinstance(item, (int, str, int))\n", "TYC104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_duplicate_issubclass_flagged(self):
+        self.assertEqual(len(self._flagged("def value(cls):\n    return issubclass(cls, (int, int))\n", "TYC104")), 1)
+
+    def test_distinct_classes_not_flagged_tyc104(self):
+        self.assertEqual(self._flagged("def value(item):\n    return isinstance(item, (int, str))\n", "TYC104"), [])
+
+    def test_isinstance_object_flagged(self):
+        flagged = self._flagged("def value(item):\n    return isinstance(item, object)\n", "TYC105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_issubclass_object_flagged(self):
+        self.assertEqual(len(self._flagged("def value(cls):\n    return issubclass(cls, object)\n", "TYC105")), 1)
+
+    def test_clean_type_check_flags_nothing(self):
+        body = "def value(item):\n    return isinstance(item, (int, str))\n"
+        for rule in ("TYC101", "TYC102", "TYC103", "TYC104", "TYC105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
 if __name__ == "__main__":
     unittest.main()
