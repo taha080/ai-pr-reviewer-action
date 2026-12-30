@@ -6333,6 +6333,97 @@ def _check_type_checks(tree: ast.AST, changed: ChangedFile, _real) -> list[Findi
     return findings
 
 
+def _check_objects(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python object identity/representation rules OBJ101–OBJ105.
+
+    OBJ101 (warning): ``id()``, ``hash()``, ``repr()``, ``hex()``,
+    ``oct()`` and ``bin()`` take exactly one argument while
+    ``dir()`` and ``vars()`` take zero or one — any other count
+    raises ``TypeError``. OBJ102 (warning): ``hash()`` of a list,
+    dict or set literal raises ``TypeError`` because those types
+    are unhashable. OBJ103 (info): ``repr(repr(value))`` reprs a
+    string, so the result gains an extra layer of quotes around
+    the first repr. OBJ104 (info): comparing ``id(left) ==
+    id(right)`` is an identity check spelled out — ``left is
+    right`` says it directly (and ``!=`` is ``is not``). OBJ105
+    (warning): ``hex()``, ``oct()`` and ``bin()`` need an integer,
+    so a string, float, ``None`` or container literal argument
+    raises ``TypeError``. Best-effort limits: only the bare
+    builtin names; OBJ101 ignores starred arguments and keyword
+    forms; OBJ102 only a direct list/dict/set literal argument;
+    OBJ103 only a direct nested bare ``repr()``; OBJ104 only a
+    single ``==``/``!=`` comparison of two one-argument ``id()``
+    calls; OBJ105 only a literal non-integer argument.
+    """
+    findings: list[Finding] = []
+    one_arg = {"id", "hash", "repr", "hex", "oct", "bin"}
+    zero_or_one = {"dir", "vars"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 \
+                and isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
+            sides = [node.left, node.comparators[0]]
+            if all(isinstance(side, ast.Call)
+                   and isinstance(side.func, ast.Name)
+                   and side.func.id == "id" and len(side.args) == 1
+                   and not side.keywords for side in sides):
+                word = "is" if isinstance(node.ops[0], ast.Eq) else "is not"
+                findings.append(Finding(
+                    changed.path, _real(getattr(node, "lineno", 0)),
+                    "info", "OBJ104",
+                    "Comparing id() values is an identity check "
+                    "spelled out.",
+                    f"Use '{word}' to compare identity directly."))
+            continue
+        if not (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        if name not in one_arg and name not in zero_or_one:
+            continue
+        line = _real(getattr(node, "lineno", 0))
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        if not starred and not node.keywords:
+            valid = len(node.args) == 1 if name in one_arg \
+                else len(node.args) <= 1
+            if not valid:
+                wanted = "1" if name in one_arg else "0 or 1"
+                findings.append(Finding(
+                    changed.path, line, "warning", "OBJ101",
+                    f"{name}() with {len(node.args)} arguments raises "
+                    f"TypeError — it takes {wanted}.",
+                    f"Pass {wanted} argument(s) to {name}()."))
+                continue
+        if len(node.args) != 1 or node.keywords:
+            continue
+        arg = node.args[0]
+        if name == "hash" and isinstance(arg, (ast.List, ast.Dict, ast.Set)):
+            kind = {ast.List: "list", ast.Dict: "dict",
+                    ast.Set: "set"}[type(arg)]
+            findings.append(Finding(
+                changed.path, line, "warning", "OBJ102",
+                f"hash() of a {kind} literal raises TypeError — "
+                f"{kind}s are unhashable.",
+                "Hash an immutable value such as a tuple instead."))
+        elif name == "repr" and isinstance(arg, ast.Call) \
+                and isinstance(arg.func, ast.Name) \
+                and arg.func.id == "repr" and len(arg.args) == 1:
+            findings.append(Finding(
+                changed.path, line, "info", "OBJ103",
+                "repr(repr(...)) reprs a string, adding an extra "
+                "layer of quotes around the first repr.",
+                "Call repr() once."))
+        elif name in ("hex", "oct", "bin") and (
+                isinstance(arg, (ast.List, ast.Dict, ast.Set, ast.Tuple))
+                or (isinstance(arg, ast.Constant)
+                    and not isinstance(arg.value, int))):
+            findings.append(Finding(
+                changed.path, line, "warning", "OBJ105",
+                f"{name}() needs an integer — a literal of another "
+                f"type raises TypeError.",
+                f"Pass an integer to {name}()."))
+    return findings
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -6525,6 +6616,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_conversions(tree, changed, _real))
     findings.extend(_check_attributes(tree, changed, _real))
     findings.extend(_check_type_checks(tree, changed, _real))
+    findings.extend(_check_objects(tree, changed, _real))
     return findings
 
 
