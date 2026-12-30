@@ -7214,5 +7214,97 @@ class TestTypeCheckRules(unittest.TestCase):
             self.assertEqual(self._flagged(body, rule), [])
 
 
+class TestObjectRules(unittest.TestCase):
+    """OBJ101–OBJ105: object identity/representation shapes."""
+
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_id_no_args_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return id()\n", "OBJ101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_repr_two_args_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return repr(item, item)\n",
+            "OBJ101")), 1)
+
+    def test_dir_two_args_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return dir(item, item)\n",
+            "OBJ101")), 1)
+
+    def test_valid_arg_counts_not_flagged_obj101(self):
+        body = ("def value(item):\n"
+                "    return id(item), hash(item), dir(), vars(item)\n")
+        self.assertEqual(self._flagged(body, "OBJ101"), [])
+
+    def test_hash_list_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return hash([1, 2])\n", "OBJ102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_hash_dict_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return hash({'a': 1})\n",
+            "OBJ102")), 1)
+
+    def test_hash_tuple_not_flagged_obj102(self):
+        self.assertEqual(self._flagged(
+            "def value(item):\n    return hash((1, 2))\n",
+            "OBJ102"), [])
+
+    def test_double_repr_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return repr(repr(item))\n",
+            "OBJ103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_single_repr_not_flagged_obj103(self):
+        self.assertEqual(self._flagged(
+            "def value(item):\n    return repr(item)\n",
+            "OBJ103"), [])
+
+    def test_id_equality_flagged(self):
+        flagged = self._flagged(
+            "def value(left, right):\n"
+            "    return id(left) == id(right)\n", "OBJ104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_id_inequality_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(left, right):\n"
+            "    return id(left) != id(right)\n", "OBJ104")), 1)
+
+    def test_is_not_flagged_obj104(self):
+        self.assertEqual(self._flagged(
+            "def value(left, right):\n    return left is right\n",
+            "OBJ104"), [])
+
+    def test_hex_string_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return hex('255')\n", "OBJ105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_bin_float_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return bin(1.5)\n", "OBJ105")), 1)
+
+    def test_clean_object_flags_nothing(self):
+        body = "def value(item):\n    return hex(item), repr(item)\n"
+        for rule in ("OBJ101", "OBJ102", "OBJ103", "OBJ104", "OBJ105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
+
 if __name__ == "__main__":
     unittest.main()
