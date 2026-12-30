@@ -5,7 +5,7 @@ bug patterns, complexity, imports, error handling, style and missing tests** —
 optional AI summary when you bring your own Groq key (BYOK). No paid service,
 no data stored anywhere.
 
-**666 passing tests. It reviews its own pull requests.** Static analysis runs
+**681 passing tests. It reviews its own pull requests.** Static analysis runs
 entirely inside your GitHub Actions runner, so your code never leaves GitHub
 unless you opt into the AI summary with your own key.
 
@@ -24,7 +24,7 @@ jobs:
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: taha080/ai-pr-reviewer-action@v1.44
+      - uses: taha080/ai-pr-reviewer-action@v1.45
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -32,7 +32,7 @@ jobs:
 That is the whole setup. Open a pull request and one review comment appears,
 updated in place on every push instead of spamming the thread.
 
-> Pin a release tag such as `@v1.44`. The floating `@v1` tag still points at
+> Pin a release tag such as `@v1.45`. The floating `@v1` tag still points at
 > an early build, so it will not give you the current rules.
 
 ## What a real review looks like
@@ -109,6 +109,7 @@ catches something real in your repo, a star helps other people find it.
 | Conversions | Conversion shapes that raise, repeat or convert a known literal — `int(text, 10, extra)` with too many arguments which raises `TypeError`, `int("not-a-number")` / `float("1.2.3")` raising `ValueError`, `int(int(value))` double conversions, `bool([])` / `bool(0)` literals with a known truth value, `int(3.9)` / `str(42)` numeric literals with a known result (Python AST: CNV101–CNV105) |
 | Attributes | Attribute-access shapes that raise or hide direct access — `getattr(record)` with the wrong number of arguments which raises `TypeError`, `getattr(record, 123)` with a non-string name which raises `TypeError`, `getattr(record, "name")` with no default which is just `record.name`, `setattr(record, "name", value)` / `delattr(record, "name")` with a literal name, `getattr(record, "")` with an empty name that can never match (Python AST: ATR101–ATR105) |
 | Type checks | Type-check shapes that raise, decide nothing or repeat a class — `isinstance(value)` with the wrong number of arguments which raises `TypeError`, `isinstance(value, 123)` / `isinstance(value, [int, str])` with a non-type class argument which raises `TypeError`, `isinstance(value, ())` against an empty tuple which is always `False`, `isinstance(value, (int, str, int))` listing the same class twice, `isinstance(value, object)` which is always `True` (Python AST: TYC101–TYC105) |
+| Objects | Object identity/representation shapes that raise, repeat or spell out identity — `id()` / `hash()` / `repr()` with the wrong number of arguments which raises `TypeError`, `hash([1, 2])` hashing an unhashable list literal, `repr(repr(value))` adding an extra layer of quotes, `id(left) == id(right)` spelling out an identity check, `hex("255")` converting a non-integer literal (Python AST: OBJ101–OBJ105) |
 | Error handling | Silent `except` handlers (body is only `pass`), raising a new exception inside a handler without `from`, catching `BaseException`, a `try` block that does nothing (Python AST: ERR001–ERR004) |
 | Complexity | Functions over 50 lines, over 5 arguments, nesting deeper than 3 levels, more than 5 returns, boolean flag parameters, nested or over-long comprehensions, lambdas assigned to a variable (Python AST: CPL001–CPL007; JS/TS via brace tracking) |
 | Imports | Wildcard imports, unused imports, imports inside a function or class instead of at the top of the module (Python AST: IMP001–IMP003) |
@@ -135,7 +136,7 @@ jobs:
   review:
     runs-on: ubuntu-latest
     steps:
-      - uses: taha080/ai-pr-reviewer-action@v1.44
+      - uses: taha080/ai-pr-reviewer-action@v1.45
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on: error        # error | warning | none
@@ -150,7 +151,7 @@ different `comment-marker` so each keeps its own comment instead of
 overwriting the other's:
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1.44
+      - uses: taha080/ai-pr-reviewer-action@v1.45
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           comment-marker: security-scan   # its own comment, updated in place
@@ -160,7 +161,7 @@ To silence rules you have deliberately decided not to enforce, pass their
 ids to `ignore-rules` (comma-separated, case-insensitive):
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1.44
+      - uses: taha080/ai-pr-reviewer-action@v1.45
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           ignore-rules: STY002, BUG003   # allow print() and TODO markers
@@ -171,7 +172,7 @@ ids to `ignore-rules` (comma-separated, case-insensitive):
 Add a `GROQ_API_KEY` repository secret and pass it in:
 
 ```yaml
-      - uses: taha080/ai-pr-reviewer-action@v1.44
+      - uses: taha080/ai-pr-reviewer-action@v1.45
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           groq-api-key: ${{ secrets.GROQ_API_KEY }}
@@ -435,6 +436,7 @@ Day 49 (25 Dec 2026): Python conversion rules shipped (CNV101–CNV105, 15 new t
 Day 50 (26 Dec 2026): Python attribute-access rules shipped (ATR101–ATR105, 15 new tests, 651 passing) — `getattr()` takes two or three arguments, `hasattr()` and `delattr()` take two, and `setattr()` takes three, so any other count raises `TypeError`, a non-string literal attribute name such as `getattr(record, 123)` raises `TypeError` because the name must be a string, `getattr(record, "name")` with a literal name and no default is just `record.name`, `setattr(record, "name", value)` and `delattr(record, "name")` with a literal name are just direct assignment and deletion, and an empty attribute name such as `getattr(record, "")` can never match a real attribute. The checks are AST-based and best-effort by design: only the bare `getattr` / `hasattr` / `setattr` / `delattr` names, ATR101 ignores starred arguments and keyword forms, ATR102 only a constant name argument, ATR103 and ATR104 only a literal name that is a valid identifier, and ATR105 only the empty-string literal. Shipped as PR #59 (rules + tests, all 3 checks green) and dogfooded on real PR #60: the action's own review comment flagged ATR101, ATR102, ATR103, ATR104 and ATR105 on the new examples/attribute-example.py fixture (plus the expected TST001), and the PR was merged with all 3 checks green. Release v1.43 published the same day. Note: the v1 tag still points at the Day 2 code — the release edit page offers no way to move a tag, so @v1 users still get the old rules until the tag is moved with a git tag push (follow-up). Next: the next rule set, December's 2nd monthly project, or a first check for another language.
 
 Day 51 (27 Dec 2026): Python type-check rules shipped (TYC101–TYC105, 15 new tests, 666 passing) — `isinstance()` and `issubclass()` take two arguments and `callable()` takes one, while `type()` takes one or three, so any other count raises `TypeError`, the class argument must be a type or a tuple of types, so `isinstance(value, 123)` or `isinstance(value, [int, str])` raises `TypeError`, `isinstance(value, ())` against an empty tuple is always `False`, listing the same class twice in the tuple checks nothing extra, and `isinstance(value, object)` / `issubclass(cls, object)` are always `True` because every class derives from `object`. The checks are AST-based and best-effort by design: only the bare `isinstance` / `issubclass` / `callable` / `type` names, TYC101 ignores starred arguments and keyword forms, TYC102 only a literal, list, set or dict class argument or such an element inside a tuple, TYC103 only the empty tuple literal, TYC104 only repeated bare class names inside a tuple, and TYC105 only the bare `object` name. Shipped as PR #62 (rules + tests, all 3 checks green) and dogfooded on real PR #63: the action's own review comment flagged TYC101, TYC102, TYC103, TYC104 and TYC105 on the new examples/typecheck-example.py fixture (plus the expected TST001), and the PR was merged with all 3 checks green. Release v1.44 published the same day. Note: the v1 tag still points at the Day 2 code — the release edit page offers no way to move a tag, so @v1 users still get the old rules until the tag is moved with a git tag push (follow-up). Next: the next rule set, December's 2nd monthly project, or a first check for another language.
+Day 52 (30 Dec 2026): Python object identity/representation rules shipped (OBJ101–OBJ105, 15 new tests, 681 passing) — `id()`, `hash()`, `repr()`, `hex()`, `oct()` and `bin()` take exactly one argument while `dir()` and `vars()` take zero or one, so any other count raises `TypeError`, `hash()` of a list, dict or set literal raises `TypeError` because those types are unhashable, `repr(repr(value))` reprs a string and gains an extra layer of quotes, comparing `id(left) == id(right)` is an identity check spelled out where `left is right` says it directly, and `hex()` / `oct()` / `bin()` of a string, float, `None` or container literal raises `TypeError`. The checks are AST-based and best-effort by design: only the bare builtin names, OBJ101 ignores starred arguments and keyword forms, OBJ102 only a direct list/dict/set literal, OBJ103 only a direct nested `repr()`, OBJ104 only a single `==`/`!=` comparison of two one-argument `id()` calls, and OBJ105 only a literal non-integer argument. Shipped as PR #65 (rules + tests, all 3 checks green) and dogfooded on real PR #66: the action's own review comment flagged OBJ101, OBJ102, OBJ103, OBJ104 and OBJ105 on the new examples/object-example.py fixture (plus the expected TST001), and the PR was merged with all 3 checks green. Release v1.45 published the same day. Note: the v1 tag still points at the Day 2 code — the release edit page offers no way to move a tag, so @v1 users still get the old rules until the tag is moved with a git tag push (follow-up). Next: the next rule set or a first check for another language.
 
 ## License
 
