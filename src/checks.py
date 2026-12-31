@@ -6424,6 +6424,100 @@ def _check_objects(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
     return findings
 
 
+def _check_bytes(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python bytes/bytearray rules BYT101–BYT105.
+
+    BYT101 (warning): ``bytes()`` and ``bytearray()`` take at most
+    three arguments (source, encoding, errors) while
+    ``memoryview()`` takes exactly one — any other count raises
+    ``TypeError``. BYT102 (warning): ``bytes("text")`` and
+    ``bytearray("text")`` without an encoding raise ``TypeError``
+    because a string needs an explicit encoding. BYT103 (info):
+    ``bytes(bytes(value))`` converts bytes to bytes again, so the
+    outer call adds nothing. BYT104 (warning): ``bytes([256])``
+    and ``bytes([-1])`` raise ``ValueError`` because every value
+    must be in range(0, 256). BYT105 (warning): ``bytes(1.5)``
+    and ``bytes(None)`` raise ``TypeError`` because the source
+    must be an integer, a bytes-like object or an iterable of
+    integers. Best-effort limits: only the bare builtin names;
+    BYT101 ignores starred arguments; BYT102 only a direct string
+    literal with no encoding argument; BYT103 only a direct nested
+    bare ``bytes()``; BYT104 only integer constants inside a
+    direct list/tuple literal; BYT105 only a float or ``None``
+    literal argument.
+    """
+    findings: list[Finding] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        if name not in ("bytes", "bytearray", "memoryview"):
+            continue
+        line = _real(getattr(node, "lineno", 0))
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        if not starred:
+            valid = len(node.args) <= 3 if name != "memoryview" \
+                else len(node.args) == 1
+            if not valid:
+                wanted = "at most 3" if name != "memoryview" else "1"
+                findings.append(Finding(
+                    changed.path, line, "warning", "BYT101",
+                    f"{name}() with {len(node.args)} arguments raises "
+                    f"TypeError — it takes {wanted}.",
+                    f"Pass {wanted} argument(s) to {name}()."))
+                continue
+        if name == "memoryview" or len(node.args) != 1:
+            continue
+        arg = node.args[0]
+        has_encoding = any(kw.arg == "encoding" for kw in node.keywords)
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str) \
+                and not has_encoding:
+            findings.append(Finding(
+                changed.path, line, "warning", "BYT102",
+                f"{name}() of a string without an encoding raises "
+                f"TypeError.",
+                f'Pass an encoding, e.g. {name}(text, "utf-8"), '
+                f"or use a bytes literal."))
+        elif name == "bytes" and isinstance(arg, ast.Call) \
+                and isinstance(arg.func, ast.Name) \
+                and arg.func.id == "bytes":
+            findings.append(Finding(
+                changed.path, line, "info", "BYT103",
+                "bytes(bytes(...)) converts bytes to bytes again — "
+                "the outer call adds nothing.",
+                "Use the inner bytes() result directly."))
+        elif isinstance(arg, (ast.List, ast.Tuple)) and any(
+                _byte_literal_out_of_range(elt) for elt in arg.elts):
+            findings.append(Finding(
+                changed.path, line, "warning", "BYT104",
+                f"{name}() values must be in range(0, 256) — a "
+                f"literal outside that range raises ValueError.",
+                "Keep every value between 0 and 255."))
+        elif isinstance(arg, ast.Constant) and (
+                isinstance(arg.value, float) or arg.value is None):
+            findings.append(Finding(
+                changed.path, line, "warning", "BYT105",
+                f"{name}() needs an integer, a bytes-like object or "
+                f"an iterable of integers — this literal raises "
+                f"TypeError.",
+                f"Pass an integer count or bytes-like source to "
+                f"{name}()."))
+    return findings
+
+
+def _byte_literal_out_of_range(node: ast.AST) -> bool:
+    """True for an integer constant outside the byte range 0–255."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) \
+            and not isinstance(node.value, bool):
+        return not 0 <= node.value <= 255
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) \
+            and isinstance(node.operand, ast.Constant) \
+            and isinstance(node.operand.value, int):
+        return node.operand.value != 0
+    return False
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -6617,6 +6711,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_attributes(tree, changed, _real))
     findings.extend(_check_type_checks(tree, changed, _real))
     findings.extend(_check_objects(tree, changed, _real))
+    findings.extend(_check_bytes(tree, changed, _real))
     return findings
 
 
