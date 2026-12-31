@@ -7306,5 +7306,102 @@ class TestObjectRules(unittest.TestCase):
 
 
 
+class TestBytesRules(unittest.TestCase):
+    """BYT101–BYT105: bytes/bytearray shapes."""
+
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_bytes_four_args_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n"
+            "    return bytes(item, 'utf-8', 'strict', item)\n",
+            "BYT101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_memoryview_no_args_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return memoryview()\n",
+            "BYT101")), 1)
+
+    def test_valid_arg_counts_not_flagged_byt101(self):
+        body = ("def value(item):\n"
+                "    return bytes(item), bytearray(), "
+                "memoryview(item)\n")
+        self.assertEqual(self._flagged(body, "BYT101"), [])
+
+    def test_bytes_string_no_encoding_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return bytes('hello')\n",
+            "BYT102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_bytearray_string_no_encoding_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return bytearray('hello')\n",
+            "BYT102")), 1)
+
+    def test_bytes_string_with_encoding_not_flagged_byt102(self):
+        self.assertEqual(self._flagged(
+            "def value(item):\n"
+            "    return bytes('hello', 'utf-8')\n", "BYT102"), [])
+
+    def test_double_bytes_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return bytes(bytes(item))\n",
+            "BYT103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_single_bytes_not_flagged_byt103(self):
+        self.assertEqual(self._flagged(
+            "def value(item):\n    return bytes(item)\n",
+            "BYT103"), [])
+
+    def test_bytes_value_too_big_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return bytes([65, 256])\n",
+            "BYT104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_bytes_negative_value_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return bytearray([-1])\n",
+            "BYT104")), 1)
+
+    def test_bytes_in_range_not_flagged_byt104(self):
+        self.assertEqual(self._flagged(
+            "def value(item):\n    return bytes([0, 65, 255])\n",
+            "BYT104"), [])
+
+    def test_bytes_float_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return bytes(1.5)\n", "BYT105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_bytearray_none_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return bytearray(None)\n",
+            "BYT105")), 1)
+
+    def test_bytes_int_not_flagged_byt105(self):
+        self.assertEqual(self._flagged(
+            "def value(item):\n    return bytes(16)\n",
+            "BYT105"), [])
+
+    def test_clean_bytes_flags_nothing(self):
+        body = "def value(item):\n    return bytes(item, 'utf-8')\n"
+        for rule in ("BYT101", "BYT102", "BYT103", "BYT104", "BYT105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
+
 if __name__ == "__main__":
     unittest.main()
