@@ -7403,5 +7403,88 @@ class TestBytesRules(unittest.TestCase):
 
 
 
+class TestChrOrdRules(unittest.TestCase):
+    """CHR101–CHR105: chr/ord shapes."""
+
+    def _flagged(self, body, rule):
+        diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+                "@@ -0,0 +1,%d @@\n" % len(body.splitlines())
+                + "\n".join("+" + line for line in body.splitlines()) + "\n")
+        return [f for f in review_files(parse_unified_diff(diff)) if f.rule == rule]
+
+    def test_chr_two_args_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return chr(65, 66)\n", "CHR101")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_ord_no_args_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return ord()\n", "CHR101")), 1)
+
+    def test_valid_arg_counts_not_flagged_chr101(self):
+        body = "def value(item):\n    return chr(item), ord(item)\n"
+        self.assertEqual(self._flagged(body, "CHR101"), [])
+
+    def test_chr_too_big_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return chr(1114112)\n", "CHR102")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_chr_negative_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return chr(-1)\n", "CHR102")), 1)
+
+    def test_chr_in_range_not_flagged_chr102(self):
+        body = "def value(item):\n    return chr(0), chr(1114111)\n"
+        self.assertEqual(self._flagged(body, "CHR102"), [])
+
+    def test_ord_two_chars_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return ord('ab')\n", "CHR103")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_ord_empty_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return ord('')\n", "CHR103")), 1)
+
+    def test_ord_one_char_not_flagged_chr103(self):
+        body = "def value(item):\n    return ord('a'), ord(b'b')\n"
+        self.assertEqual(self._flagged(body, "CHR103"), [])
+
+    def test_chr_ord_round_trip_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return chr(ord(item))\n", "CHR104")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "info")
+
+    def test_ord_chr_round_trip_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return ord(chr(item))\n",
+            "CHR104")), 1)
+
+    def test_single_chr_not_flagged_chr104(self):
+        self.assertEqual(self._flagged(
+            "def value(item):\n    return chr(item)\n", "CHR104"), [])
+
+    def test_chr_string_flagged(self):
+        flagged = self._flagged(
+            "def value(item):\n    return chr('A')\n", "CHR105")
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0].severity, "warning")
+
+    def test_ord_int_flagged(self):
+        self.assertEqual(len(self._flagged(
+            "def value(item):\n    return ord(65)\n", "CHR105")), 1)
+
+    def test_clean_chr_ord_flags_nothing(self):
+        body = "def value(item):\n    return chr(65), ord('A')\n"
+        for rule in ("CHR101", "CHR102", "CHR103", "CHR104", "CHR105"):
+            self.assertEqual(self._flagged(body, rule), [])
+
+
+
 if __name__ == "__main__":
     unittest.main()
