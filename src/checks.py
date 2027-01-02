@@ -6518,6 +6518,113 @@ def _byte_literal_out_of_range(node: ast.AST) -> bool:
     return False
 
 
+def _check_chr_ord(tree: ast.AST, changed: ChangedFile, _real) -> list[Finding]:
+    """Python chr/ord rules CHR101–CHR105.
+
+    CHR101 (warning): ``chr()`` and ``ord()`` each take exactly
+    one argument — any other count raises ``TypeError``. CHR102
+    (warning): ``chr(1114112)`` and ``chr(-1)`` raise
+    ``ValueError`` because the code point must be in
+    range(0, 1114112). CHR103 (warning): ``ord("")`` and
+    ``ord("ab")`` raise ``TypeError`` because ``ord()`` needs a
+    string or bytes object of length exactly one. CHR104 (info):
+    ``chr(ord(value))`` and ``ord(chr(value))`` convert there and
+    back again, so the pair adds nothing. CHR105 (warning):
+    ``chr("A")``, ``chr(1.5)``, ``chr(None)`` and ``ord(65)``
+    raise ``TypeError`` because ``chr()`` needs an integer and
+    ``ord()`` needs a one-character string or bytes object.
+    Best-effort limits: only the bare builtin names; CHR101
+    ignores starred arguments; CHR102 only an integer constant
+    (optionally negated); CHR103 only a direct string or bytes
+    literal; CHR104 only a direct nested bare ``chr()``/``ord()``
+    call of the opposite name; CHR105 only a direct literal of
+    the wrong type.
+    """
+    findings: list[Finding] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        if name not in ("chr", "ord"):
+            continue
+        line = _real(getattr(node, "lineno", 0))
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        if not starred and len(node.args) != 1:
+            findings.append(Finding(
+                changed.path, line, "warning", "CHR101",
+                f"{name}() with {len(node.args)} arguments raises "
+                f"TypeError — it takes exactly 1.",
+                f"Pass exactly 1 argument to {name}()."))
+            continue
+        if len(node.args) != 1:
+            continue
+        arg = node.args[0]
+        if name == "chr":
+            code_point = _int_constant(arg)
+            if code_point is not None and not 0 <= code_point <= 1114111:
+                findings.append(Finding(
+                    changed.path, line, "warning", "CHR102",
+                    "chr() code points must be in range(0, 1114112) "
+                    "— this literal raises ValueError.",
+                    "Keep the code point between 0 and 1114111."))
+            elif _is_bare_call(arg, "ord"):
+                findings.append(Finding(
+                    changed.path, line, "info", "CHR104",
+                    "chr(ord(...)) converts a character to its code "
+                    "point and straight back — the pair adds nothing.",
+                    "Use the inner value directly."))
+            elif isinstance(arg, ast.Constant) and not isinstance(
+                    arg.value, int):
+                findings.append(Finding(
+                    changed.path, line, "warning", "CHR105",
+                    "chr() needs an integer code point — this "
+                    "literal raises TypeError.",
+                    "Pass an integer code point to chr()."))
+        else:
+            if isinstance(arg, ast.Constant) and isinstance(
+                    arg.value, (str, bytes)) and len(arg.value) != 1:
+                findings.append(Finding(
+                    changed.path, line, "warning", "CHR103",
+                    "ord() needs a string or bytes object of length "
+                    "exactly one — this literal raises TypeError.",
+                    "Pass a single character to ord()."))
+            elif _is_bare_call(arg, "chr"):
+                findings.append(Finding(
+                    changed.path, line, "info", "CHR104",
+                    "ord(chr(...)) converts a code point to a "
+                    "character and straight back — the pair adds "
+                    "nothing.",
+                    "Use the inner value directly."))
+            elif isinstance(arg, ast.Constant) and not isinstance(
+                    arg.value, (str, bytes)):
+                findings.append(Finding(
+                    changed.path, line, "warning", "CHR105",
+                    "ord() needs a one-character string or bytes "
+                    "object — this literal raises TypeError.",
+                    "Pass a single character to ord()."))
+    return findings
+
+
+def _int_constant(node: ast.AST):
+    """Integer value of a constant, optionally negated, else None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) \
+            and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) \
+            and isinstance(node.operand, ast.Constant) \
+            and isinstance(node.operand.value, int) \
+            and not isinstance(node.operand.value, bool):
+        return -node.operand.value
+    return None
+
+
+def _is_bare_call(node: ast.AST, name: str) -> bool:
+    """True for a direct call of the bare builtin ``name``."""
+    return isinstance(node, ast.Call) \
+        and isinstance(node.func, ast.Name) and node.func.id == name
+
+
 def _check_style(
     tree: ast.AST, changed: ChangedFile, _real
 ) -> list[Finding]:
@@ -6712,6 +6819,7 @@ def _check_python_ast(changed: ChangedFile) -> list[Finding]:
     findings.extend(_check_type_checks(tree, changed, _real))
     findings.extend(_check_objects(tree, changed, _real))
     findings.extend(_check_bytes(tree, changed, _real))
+    findings.extend(_check_chr_ord(tree, changed, _real))
     return findings
 
 
